@@ -7,7 +7,9 @@ const SELECTION_DIR = "frontend/data/ufc/pred_sb_sel/";
 type UfcRow = Record<string, string>;
 type GithubItem = { type?: string; name?: string };
 
-export async function findUfcEventDate(signal?: AbortSignal): Promise<string | null> {
+// With no date (or today's date), show only the next current/upcoming event.
+// A different explicitly selected date is an exact-date lookup, never a fallback.
+export async function findUfcEventDate(signal?: AbortSignal, selectedDate?: string): Promise<string | null> {
   try {
     const res = await fetch(INDEX_URL, { cache: "no-store", signal });
     if (!res.ok) return null;
@@ -22,7 +24,10 @@ export async function findUfcEventDate(signal?: AbortSignal): Promise<string | n
     if (!dates.length) return null;
     const today = new Date();
     const todayKey = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, "0"), String(today.getDate()).padStart(2, "0")].join("_");
-    return dates.find((d) => d >= todayKey) || dates[dates.length - 1];
+    if (selectedDate !== undefined && selectedDate !== todayKey) {
+      return dates.includes(selectedDate) ? selectedDate : null;
+    }
+    return dates.find((d) => d >= todayKey) ?? null;
   } catch (error) {
     if (!signal?.aborted) console.warn("Unable to discover UFC event dates:", error);
     return null;

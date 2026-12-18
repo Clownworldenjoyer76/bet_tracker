@@ -15,7 +15,8 @@
       MLB cards show "Lineups not available yet" when low_confidence is set. Clicking a card sends the pick_viewed analytics event
       and opens the game modal (football, soccer and the full projections / lines / picks layout).
    5. UFC: discovers dated consolidated CSVs in frontend/data/ufc/pred_sb_sel/, shows the
-      event date in the UFC Event box, loads that card CSV and shows fighter cards and a modal with implied / model probability, EV, Kelly, edge.
+      next current/upcoming event date on today's view (no historical fallback), or the exact selected date on other views,
+      in the UFC Event box; loads that card CSV and shows fighter cards and a modal with implied / model probability, EV, Kelly, edge.
    6. League filter pills (All plus one per league): choosing one shows only that column (All shows every column, including empty ones).
       Columns without any pick are hidden until a pill is chosen. "NO PICKS FOR THIS DATE" replaces the columns when nothing loaded.
    7. The modal closes with the Close button or a click on the dark overlay.
@@ -401,15 +402,20 @@ function parseTime(t: string | undefined): number {
 
 // --- UFC: Discover event dates in the new consolidated CSV directory ---------
 
-async function loadUFC(signal: AbortSignal, setEventText: (text: string) => void): Promise<LeagueResult> {
+async function loadUFC(dateFormatted: string, signal: AbortSignal, setEventText: (text: string) => void): Promise<LeagueResult> {
   const cfg = REPO_CONFIG["UFC"];
-  const eventDate = await findUfcEventDate(signal);
+  const todayKey = toUnderscore(todayLocal());
+  const eventDate = await findUfcEventDate(signal, dateFormatted);
   if (signal.aborted) return { league: "UFC", cfg, picks: 0, error: "Cancelled" };
-  setEventText(eventDate ? replaceAllText(eventDate, "_", "-") : "No upcoming event");
+  setEventText(
+    eventDate
+      ? replaceAllText(eventDate, "_", "-") + (eventDate < todayKey ? " (historical)" : "")
+      : dateFormatted === todayKey ? "No upcoming event" : "No event for selected date"
+  );
   if (!eventDate) return { league: "UFC", cfg, picks: 0, error: "No event found" };
   try {
     const allFights = await fetchUfcSelection(eventDate, signal);
-    const selected = toSelectedUfcRows(allFights);
+    const selected = toSelectedUfcRows(allFights.filter((row) => normDate(row.match_date) === eventDate));
     return { league: "UFC", cfg, eventDate, rows: selected, picks: selected.length };
   } catch {
     return { league: "UFC", cfg, eventDate, rows: [], picks: 0, error: "UFC data unavailable" };
@@ -427,7 +433,7 @@ async function loadLeague(
   if (!cfg) return { league, error: "No config" };
 
   // UFC uses its own loader
-  if (cfg.isUFC) return loadUFC(signal, setEventText);
+  if (cfg.isUFC) return loadUFC(dateFormatted, signal, setEventText);
 
   const emptyRes: Promise<CsvResult> = Promise.resolve({ ok: false, rows: [] });
 
