@@ -1,5 +1,5 @@
 # Set enabled: false to hide an entire pipeline and skip its log download.
-# For combined pipelines (e.g. basketball), this switches the whole sport.
+# Set individual basketball leagues below. Pipeline failures remain visible.
 # Remove a log block or set log.enabled to false for JSON only.
 # Use a directory relative to the repository root. The newest matching
 # filename wins, based on the timestamp in filename_format (Python strptime).
@@ -8,6 +8,7 @@
 pipelines:
   basketball:
     label: Basketball
+    leagues: {nba: true, ncaam: true, wnba: false}
     enabled: true
     log:
       enabled: true
@@ -18,15 +19,20 @@ pipelines:
       file: ''
   mlb:
     label: Baseball
-    enabled: true
+    enabled: false
   cfb:
     label: College Football
+    reports_repository: Clownworldenjoyer76/football_for_mat
+    reports_branch: main
     enabled: true
   nfl:
     label: NFL
+    reports_repository: Clownworldenjoyer76/football_for_mat
+    reports_branch: main
     enabled: true
   nhl:
     label: NHL
+    status_csv: docs/win/hockey/nhl/05_final_scores/intermediate/nhl_game_status.csv
     enabled: true
     log:
       enabled: true
@@ -37,6 +43,8 @@ pipelines:
       file: ''
   prop_engine:
     label: NFL Prop Engine
+    reports_repository: Clownworldenjoyer76/football_for_mat
+    reports_branch: main
     enabled: true
   soccer:
     label: Soccer
@@ -64,6 +72,9 @@ report:
   timezone: America/New_York
   freshness_hours: 48
   include:
+    expand_stage_warnings: true
+    check_nhl_finals: true
+    show_expected_outputs: false
     pipeline_status: true
     warnings: true
     fatal_errors: true
@@ -71,6 +82,7 @@ report:
     timestamps: true
     coverage: true
     counts: true
+    detailed_counts: false  # include every raw count below the compact tables
     missing_outputs: true
     model_health: true
     local_logs: true       # false skips all log requests
@@ -81,6 +93,7 @@ report:
   include_zero_counts: true
   max_items_per_section: 100
   log_items_per_category: 8
+  log_match_minutes: 30
   log_timezone: America/New_York
   log_freshness_hours: 48
 email:

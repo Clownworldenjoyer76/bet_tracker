@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Read-only pipeline health digest; SMTP sending is optional."""
 import argparse
+import csv
+import io
+from collections import Counter, defaultdict
 import base64
 from http.client import HTTPException
 from urllib.parse import quote
@@ -68,10 +71,10 @@ def status_of(doc):
     stage_failures = [s for s in stages_of(doc) if BAD.search(str(s.get('status', ''))) or int(s.get('error_count') or 0) > 0]
     if stage_failures:
         return 'Failed steps reported', 'bad'
-    if workflow_statuses and all(x in ('success', 'successful', 'completed') for x in workflow_statuses):
-        return 'Pipeline Successful', 'good'
     if str(doc.get('status', '')).lower() in ('failed', 'failure', 'error', 'fatal'):
         return 'Pipeline Failed', 'bad'
+    if workflow_statuses and all(x in ('success', 'successful', 'completed') for x in workflow_statuses):
+        return 'Success', 'good'
     return 'Success not confirmed', 'unknown'
 
 
@@ -127,14 +130,6 @@ def gather(doc, cfg, now):
                     for k, v in value.items():
                         if nonempty(v):
                             add('Missing predictions, odds and IDs', f'{league.upper()}: {fmt(k)}: {nonempty(v)}')
-    if include.get('counts'):
-        groups = {league.upper(): d.get('counts') or {} for league, d in (doc.get('leagues') or {}).items()}
-        if isinstance(doc.get('counts'), dict):
-            groups['Overall'] = doc['counts']
-        for group, counts in groups.items():
-            filtered = [f'{fmt(k)}: {v}' for k, v in counts.items() if isinstance(v, (int, float)) and (v or cfg['report'].get('include_zero_counts', True))]
-            if filtered:
-                add('Game and bet counts', group + ' — ' + '; '.join(filtered))
     if include.get('missing_outputs'):
         for stage in stages_of(doc):
             st = str(stage.get('status') or '')
@@ -153,12 +148,10 @@ def gather(doc, cfg, now):
                 continue
             selected = {k: v for k, v in d.items() if k in ('status', 'checks_failed', 'checks_total', 'failed_reports', 'warning_reports', 'invalid_targets', 'deferred_targets', 'configured_production_source', 'validation_scope')}
             if selected:
-                add('Model health and validation', f'{fmt(key)}: ' + '; '.join(f'{fmt(k)}: {v}' for k, v in selected.items()))
+                add('Model health and validation', f'{fmt(key)}: ' + '; '.join(f'{fmt(k)}: {", ".join(map(str, v)) if isinstance(v, list) else v}' for k, v in selected.items() if v != []))
         for league, d in (doc.get('leagues') or {}).items():
             if d.get('critical_failures'):
                 add('Model health and validation', f'{league.upper()} critical failures: {d["critical_failures"]}')
-    for k in sections:
-        sections[k] = uniq(sections[k])[:int(cfg['report'].get('max_items_per_section', 100))]
     return sections
 
 
@@ -166,7 +159,9 @@ def github_json(repository, endpoint):
     url = f'https://api.github.com/repos/{repository}/{endpoint}'
     req = Request(url, headers={'Accept': 'application/vnd.github+json',
                                 'User-Agent': 'bet-tracker-health'})
-    with urlopen(req, timeout=12) as response:
+    if os.getenv('GITHUB_TOKEN'):
+        req.add_unredirected_header('Authorization', 'Bearer ' + os.environ['GITHUB_TOKEN'])
+    with urlopen(req, timeout=30) as response:
         return json.load(response)
 
 
@@ -205,8 +200,8 @@ def log_source(spec):
     if not matches:
         raise ValueError(f'No matching log in {directory}: {pinned or pattern}')
     stamp, name, item = max(matches, key=lambda m: (m[0], m[1]))
-    if item.get('size', 0) > 12 * 1024 * 1024:
-        raise ValueError(f'{name} exceeds 12 MiB')
+    if item.get('size', 0) > 32 * 1024 * 1024:
+        raise ValueError(f'{name} exceeds 32 MiB')
     blob = github_json(repository, 'git/blobs/' + item['sha'])
     raw = base64.b64decode(blob['content'])
     encoding = 'utf-16' if raw.startswith((b'\\xff\\xfe', b'\\xfe\\xff')) else 'utf-8-sig'
@@ -219,7 +214,6 @@ LOG_TIME = re.compile(r'^\[(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d)\]\s*')
 
 def log_details(spec, report, now, tz):
     name, stamp, link, content = log_source(spec)
-    include = report['include']
     errors, warnings = [], []
     outcome = 'Completion unconfirmed'
     last = None
@@ -252,92 +246,424 @@ def log_details(spec, report, now, tz):
             timing += ' [STALE]'
     else:
         timing = 'Time unknown [STALE]'
-    esc = html.escape
-    source = esc(name)
-    if include.get('log_links'):
-        source = f'<a href="{esc(link)}">{source}</a>'
-    parts = [f'{source} — {esc(timing)}<br><b>{esc(outcome)}</b>']
-    for key, label, lines in [('log_errors', 'Errors', errors), ('log_warnings', 'Warnings', warnings)]:
-        if not include.get(key):
+    return dict(name=name, link=link, timing=timing, outcome=outcome,
+                when=when, errors=errors, warnings=warnings)
+
+
+FETCH_ERRORS = (OSError, ValueError, KeyError, TypeError, HTTPException, csv.Error)
+
+
+def source_file(repo, branch, path):
+    if not re.fullmatch(r'[\w.-]+/[\w.-]+', repo) or '..' in path.split('/'):
+        raise ValueError('Invalid report path')
+    data = github_json(repo, 'contents/' + quote(path) + '?ref=' + quote(branch, safe=''))
+    if not data.get('content'):
+        raise ValueError('Empty or unavailable file')
+    return base64.b64decode(data['content']).decode('utf-8-sig')
+
+
+def stage_messages(doc, settings, row):
+    results = {}
+    runs = list((doc.get('workflows') or {}).values()) + [doc.get('workflow') or {}]
+    ids = {(str(w['run_id']), str(w.get('run_attempt', '1'))) for w in runs if w.get('run_id')}
+    for stage in stages_of(doc):
+        if not WARN.search(str(stage.get('status'))) and not stage.get('warning_count'):
             continue
-        items = uniq(lines)
-        limit = max(0, int(report['log_items_per_category']))
-        parts.append(f'<br>{label} ({len(items)} unique)')
-        if items and limit:
-            parts.append('<ul>')
-            for message in items[:limit]:
-                message = re.sub(r'https?://\S+', '[URL]', message)
-                message = re.sub(r'(?i)(password|token|secret|api[_-]?key|authorization)\s*[:=].*', r'\1=[redacted]', message)
-                parts.append('<li>' + esc(message[:300]) + '</li>')
-            parts.append('</ul>')
-        if len(items) > limit:
-            parts.append(f' (+{len(items)-limit} more)')
-    return ''.join(parts)
+        path = stage.get('path', '').replace('\\', '/')
+        if 'docs/win/football/' not in path or not path.endswith('.json'):
+            continue
+        path = 'docs/win/football/' + path.split('docs/win/football/', 1)[1]
+        name = Path(path).stem
+        try:
+            d = json.loads(source_file(settings['reports_repository'], settings['reports_branch'], path))
+            env = d['environment']
+            if (str(env['github_run_id']), str(env.get('github_run_attempt', '1'))) not in ids:
+                raise ValueError('different workflow run')
+            if stage.get('finished_at_utc') and stage['finished_at_utc'] != d.get('finished_at_utc'):
+                raise ValueError('different stage time')
+            messages = []
+            odds = set()
+            filtered = False
+            for warning in d['warnings']:
+                msg = warning['message']
+                detail = warning.get('details') or {}
+                if 'Current weekly odds unavailable' in msg and detail.get('game_id'):
+                    if 'missing_odds' in row:
+                        filtered = True
+                        continue
+                    odds.add(detail['game_id'])
+                    continue
+                if name == 'build_qb_map' and 'count' in detail and 'depth' in msg:
+                    msg = f"{detail['count']} roster QBs missing from depth charts. Depth fields left blank."
+                elif name == 'build_weekly_schedule' and 'count' in detail and 'odds' in msg:
+                    if 'week_missing' in row:
+                        filtered = True
+                        continue
+                    msg = f"{detail['count']} scheduled games had no usable ESPN odds."
+                elif name == 'build_prop_selections' and 'unmatched_rows' in detail:
+                    msg = f"{detail['unmatched_rows']} unmatched prop rows across {detail['unique_unmatched_players']} players."
+                    reasons = detail.get('unmatched_failure_reasons', {})
+                    labels = {'espn_id_not_in_player_crosswalk': 'missing ESPN ID mappings',
+                              'gsis_player_id_not_in_projection_file': 'GSIS IDs missing from projections'}
+                    if reasons:
+                        msg += ' ' + ', '.join(f'{n} {labels.get(k, k.replace("_", " "))}' for k, n in reasons.items()) + '.'
+                elif name == 'prop_organizer' and 'missing_engine_projection_rows' in detail:
+                    msg = f"{detail['missing_engine_projection_rows']} stage 1 prop rows lacked projections."
+                else:
+                    msg += ' ' + ', '.join(f'{k}={v}' for k, v in detail.items() if isinstance(v, (int, float)))
+                messages.append(msg.strip())
+            if odds:
+                messages.append(f'Current odds unavailable for {len(odds)} games. Existing opening history retained where available.')
+            if not messages and not filtered:
+                raise ValueError('no warning details')
+            results[name] = messages
+        except FETCH_ERRORS as exc:
+            results[name] = [f'{name}.py reported a warning. Details unavailable ({exc}).']
+    return results
+
+
+def upcoming(doc, settings, stamp):
+    spec = settings['log']
+    text = source_file(spec['repository'], spec['branch'], settings['status_csv'])
+    day = doc['game_date_new_york']
+    games = [g for g in csv.DictReader(io.StringIO(text)) if g['game_date'] == day]
+    if not games or len(games) != doc['counts']['scheduled_games']:
+        return False
+    if len({g['game_id'] for g in games if g['game_id']}) != len(games):
+        return False
+    return all(g['game_state'] in ('FUT', 'PRE') and g['is_final'].lower() == 'false'
+               and abs((stamp - parse_dt(g['status_observed_at'])).total_seconds()) <= 1800
+               for g in games)
+
+
+def group_logs(lines):
+    skipped = defaultdict(Counter)
+    fallback = defaultdict(set)
+    other = []
+    for line in lines:
+        match = re.search(r'blank game_id in .*?(\d{4}_\d\d_\d\d)_([\w]+)\.csv', line)
+        if match:
+            skipped[match[2].upper()][match[1].replace('_', '-')] += 1
+        elif line.startswith('WAR TOI FALLBACK |') and line.count('|') >= 3:
+            _, game, source, _ = line.split('|', 3)
+            fallback[source.strip()].add(game.strip())
+        else:
+            other.append(line)
+    for source, games in fallback.items():
+        other.append(f'WAR time on ice used {source} for {len(games)} games after primary lookup failures.')
+    for league, dates in skipped.items():
+        counts = ', '.join(f'{day} ({n})' for day, n in sorted(dates.items()))
+        label = 'Ligue 1' if league == 'LIGUE1' else league
+        other.append(f'{label} — skipped rows with blank game IDs ({sum(dates.values())}) · {counts}')
+    return other
+
+
+def clean_message(line):
+    line = re.sub(r'^(?:WARN(?:ING)?|ERROR|FATAL):\s*', '', line, flags=re.I)
+    line = re.sub(r'https?://\S+', '[URL]', line)
+    line = re.sub(r'(?i)(password|token|secret|api[_-]?key|authorization)\s*[:=].*', r'\1=[redacted]', line)
+    return line[:450]
+
+
+def football_today(key, doc, settings, now, tz, row):
+    """Match artifacts to today's schedule by game ID, never by weekly totals."""
+    league = doc['leagues'][key]
+    paths = league['artifacts'] if key == 'nfl' else league['paths']
+
+    def read(name):
+        ref = paths[name]
+        path = ref['path'] if isinstance(ref, dict) else ref
+        prefix = f'docs/win/football/{key}/'
+        path = path.replace('\\', '/')
+        if prefix not in path:
+            raise ValueError('Unknown football source')
+        content = source_file(settings['reports_repository'], settings['reports_branch'],
+                              prefix + path.split(prefix, 1)[1])
+        reader = csv.DictReader(io.StringIO(content))
+        if 'game_id' not in (reader.fieldnames or []):
+            raise ValueError('Missing game ID column')
+        records = {}
+        for entry in reader:
+            gid = entry['game_id']
+            if not gid or gid in records:
+                raise ValueError(f'Invalid or repeated ID in {name}')
+            records[gid] = entry
+        return records
+
+    schedule = read('weekly_schedule')
+    if not schedule or len(schedule) != league['counts']['scheduled_games']:
+        raise ValueError('Weekly schedule and health report disagree')
+    today = now.astimezone(tz).date()
+    games = {}
+    for gid, game in schedule.items():
+        kickoff = parse_dt(game.get('kickoff_utc') or game.get('commence_time'))
+        if not kickoff:
+            raise ValueError(f'Kickoff unknown for {gid}')
+        local = kickoff.astimezone(tz)
+        if local.date() == today:
+            games[gid] = local
+    row['games'] = [f"{schedule[g]['away_team']} {'vs.' if schedule[g].get('neutral_site') == '1' else 'at'} {schedule[g]['home_team']} · {t:%I:%M %p %Z}"
+                    for g, t in sorted(games.items(), key=lambda pair: pair[1])]
+    available = {g for g, game in schedule.items() if game['odds_available'] in ('1','True','true')}
+    due = {g for g, t in games.items() if t > now}
+    if key == 'nfl':
+        finals = read('final_scores')
+        due -= {g for g, game in finals.items() if game['status'].lower().startswith('final')}
+    row['missing_odds'] = due - available
+    row['week_missing'] = set(schedule) - available
+    if not games:
+        return {}
+    merged = read('projection' if key == 'nfl' else 'merged')
+    predictions = merged if key == 'nfl' else read('predictions')
+    selected = read('selected_bets' if key == 'nfl' else 'selected')
+    if not set(selected).issubset(schedule):
+        raise ValueError('Selected picks outside schedule')
+    flags = [entry[market + '_selected'] for gid, entry in selected.items()
+             if gid in games for market in ('ml','spread','total')]
+    if any(v not in ('0','1') for v in flags):
+        raise ValueError('Invalid selection flags')
+    return dict(scheduled_games=len(games), sportsbook_games=len(games.keys() & available),
+                prediction_games=len(games.keys() & predictions.keys()),
+                merged_games=len(games.keys() & merged.keys()), selected_bets=flags.count('1'))
+
+
+def prepare(row, doc, settings, cfg, now, tz):
+    report = cfg['report']
+    inc = report['include']
+    disabled = [k for k, enabled in settings.get('leagues', {}).items() if not enabled]
+    for league in disabled:
+        doc.get('leagues', {}).pop(league, None)
+    key = row['key']
+    today = now.astimezone(tz).strftime('%Y_%m_%d')
+    daily = None
+    scope_error = None
+    if key in ('nfl', 'cfb') and doc:
+        daily = {}
+        try:
+            daily = football_today(key, doc, settings, now, tz, row)
+        except FETCH_ERRORS as exc:
+            scope_error = f"Today's counts unavailable ({exc})."
+    elif key != 'prop_engine' and doc:
+        day = doc.get('report_date') or (doc.get('game_date_new_york') if key != 'ufc' else None)
+        if str(day).replace('-', '_') != today:
+            daily = {}
+            if key != 'ufc' or not day:
+                scope_error = "Today's counts unavailable. Report date differs or is missing."
+    sections = gather(doc, cfg, now)
+    if scope_error:
+        sections['Data unavailable'] = [scope_error]
+    if inc.get('warnings') and row.get('missing_odds'):
+        sections['Warnings'].append(f"Today's upcoming games without odds: {len(row['missing_odds'])}")
+    if key == 'ufc' and daily == {}:
+        sections['Missing predictions, odds and IDs'] = []
+        sections['Missing output files'] = []
+    spec = settings.get('log')
+    if inc.get('local_logs') and spec and spec.get('enabled', True):
+        try:
+            log = log_details(spec, report, now, tz)
+            row['log'] = log
+            same = (log['when'] and row['timestamp'] and not row['stale']
+                    and '[STALE]' not in log['timing']
+                    and abs((log['when'] - row['timestamp']).total_seconds()) <= report['log_match_minutes'] * 60)
+            if same and log['outcome'] in ('FAILED', 'FAILURE', 'ERROR'):
+                row.update(status='Failed (log)', color='bad')
+            elif (same and row['color'] == 'unknown' and row['health'] == 'healthy'
+                  and log['outcome'] == 'SUCCESS' and not log['errors']):
+                row.update(status='Success (log)', color='good')
+            if not same and log['outcome'] in ('FAILED', 'FAILURE', 'ERROR'):
+                row['note'] = 'The failed log could not be matched to this health report.'
+            if inc.get('log_errors'):
+                sections['Log errors'] = log['errors']
+            if inc.get('log_warnings'):
+                sections['Log warnings'] = group_logs(log['warnings'])
+        except FETCH_ERRORS as exc:
+            sections['Log unavailable'] = [str(exc)]
+    if inc.get('missing_outputs') and inc.get('check_nhl_finals') and settings.get('status_csv') and row['timestamp']:
+        missing = sections['Missing output files']
+        pending = [x for x in missing if x.startswith(('Final Scores:', 'Graded:')) and 'NO OUTPUT' in x]
+        try:
+            if pending and upcoming(doc, settings, row['timestamp']):
+                sections['Missing output files'] = [x for x in missing if x not in pending]
+                if inc.get('show_expected_outputs', False):
+                    row['note'] = 'All scheduled games were upcoming. Final scores and grading were not yet due.'
+        except FETCH_ERRORS:
+            row['note'] = 'Could not verify game status. Missing outputs remain flagged.'
+    expanded = {}
+    if inc.get('warnings') and inc.get('expand_stage_warnings') and settings.get('reports_repository'):
+        expanded = stage_messages(doc, settings, row)
+    if key == 'nfl' and 'missing_odds' in row:
+        sections['Model health and validation'] = [
+            v for v in sections['Model health and validation']
+            if not v.startswith('Report Health: Failed Reports: 0; Warning Reports:')]
+    seen = set()
+    row['sections'] = {}
+    for title, values in sections.items():
+        items = []
+        for value in values:
+            if title in ('Warnings', 'Log warnings', 'Missing predictions, odds and IDs') and any(
+                    re.search(r'(?<![a-z])' + re.escape(k) + r'(?![a-z])', value, re.I) for k in disabled):
+                continue
+            match = re.search(r'([\w-]+)\.(?:json|py)(?: status is|:) WARNING', value)
+            if match and title == 'Missing predictions, odds and IDs' and inc.get('warnings'):
+                continue
+            messages = expanded.get(match[1], [match[1]+'.py reported a warning.']) if match else [value]
+            for message in messages:
+                msg = clean_message(message)
+                omitted = re.search(r'NCAAM: (?:Scheduled Missing Predictions: )?(\d+)(?: .*DRatings|$)', msg, re.I)
+                if omitted and 'DRatings' in msg:
+                    msg = f'NCAAM — {omitted[1]} scheduled games omitted because DRatings predictions were unavailable.'
+                if omitted and 'Missing Predictions' in msg and '[' not in msg and any(
+                        x.startswith('ncaam — '+omitted[1]+' scheduled') for x in seen):
+                    continue
+                if msg.lower() in seen or not msg:
+                    continue
+                if msg == 'STATUS: WARNING' and (items or row['sections'].get('Warnings')):
+                    continue
+                seen.add(msg.lower())
+                items.append(msg)
+        if items:
+            row['sections'][title] = items
+    row['counts'] = []
+    if inc.get('counts') and daily is not None:
+        if daily:
+            row['counts'].append([key.upper(), *[v if v or report['include_zero_counts'] else '—'
+                for v in (daily[k] for k in ('scheduled_games', 'prediction_games', 'sportsbook_games', 'merged_games', 'selected_bets'))]])
+    elif inc.get('counts'):
+        groups = [(k.upper(), d.get('counts', {})) for k, d in doc.get('leagues', {}).items()]
+        if doc.get('counts'):
+            groups.append((row['label'], doc['counts']))
+        for league, counts in groups:
+            if not counts:
+                continue
+            if inc.get('detailed_counts'):
+                detail = ' · '.join(f'{fmt(k)} {v}' for k, v in counts.items()
+                                     if 'locked' not in k.lower() and isinstance(v, (int, float)) and (v or report['include_zero_counts']))
+                if detail:
+                    row.setdefault('extra', []).append(league + ' — ' + detail)
+            def cell(*keys):
+                for key in keys:
+                    if key in counts:
+                        return counts[key] if counts[key] or report['include_zero_counts'] else '—'
+                return '—'
+            row['counts'].append([league, cell('scheduled_games','feature_fights'),
+                cell('prediction_games','projection_games','prediction_fights'),
+                cell('sportsbook_games','sportsbook_fights'), cell('merged_games'),
+                cell('selected_bets')])
 
 
 def build(cfg, root):
     now = datetime.now(timezone.utc)
-    tz = ZoneInfo(cfg['report'].get('timezone', 'America/New_York'))
-    max_age = float(cfg['report'].get('freshness_hours', 48))
+    tz = ZoneInfo(cfg['report']['timezone'])
     rows = []
     for key, settings in cfg['pipelines'].items():
         if not settings.get('enabled', True):
             continue
-        label = settings['label']
         path = root / 'frontend' / 'data' / 'pipeline_health' / f'{key}.json'
-        error = None
+        problem = None
         try:
-            doc = json.loads(path.read_text(encoding='utf-8'))
+            doc = json.loads(path.read_text(encoding='utf-8-sig'))
             if not isinstance(doc, dict):
-                raise ValueError('JSON root must be an object')
+                raise ValueError('Invalid JSON report')
             status, color = status_of(doc)
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            doc, status, color, error = {}, 'Report unavailable', 'bad', str(exc)
+        except (OSError, ValueError, TypeError) as exc:
+            problem = str(exc)
+            doc, status, color = {}, 'Unavailable', 'bad'
         stamp = parse_dt(doc.get('generated_at_utc'))
-        age = round((now - stamp).total_seconds() / 3600, 1) if stamp else None
-        stale = age is None or age > max_age or age < -0.25
-        sections = gather(doc, cfg, now) if doc else {k: [] for k in ('Warnings', 'Fatal errors / failed steps', 'Missing predictions, odds and IDs', 'Game and bet counts', 'Missing output files', 'Model health and validation')}
-        if error:
-            sections['Fatal errors / failed steps'].append('Unable to read JSON: ' + error)
-        rows.append(dict(key=key, label=label, status=status, color=color, health=doc.get('status', 'unavailable'), timestamp=stamp, age=age, stale=stale, sections=sections))
-        log = settings.get('log')
-        if cfg['report']['include'].get('local_logs') and log and log.get('enabled', True):
-            try:
-                rows[-1]['log'] = log_details(log, cfg['report'], now, tz)
-            except (OSError, ValueError, KeyError, TypeError, HTTPException) as exc:
-                rows[-1]['log'] = '<b style="color:#b42318">Log unavailable</b> — ' + html.escape(str(exc))
+        age = (now-stamp).total_seconds()/3600 if stamp else None
+        stale = age is None or age < -0.25 or age > cfg['report']['freshness_hours']
+        row = dict(key=key, label=settings['label'], status=status, color=color,
+                   health=doc.get('status'), stale=stale, age=age, timestamp=stamp)
+        prepare(row, doc, settings, cfg, now, tz)
+        if problem:
+            row['sections']['Report unavailable'] = [problem]
+        rows.append(row)
     return now, tz, rows
 
 
 def render(cfg, now, tz, rows):
-    esc = lambda v: html.escape(str(v), quote=True)
-    colors = {'good': '#16783b', 'bad': '#b42318', 'unknown': '#8a5b00'}
-    parts = [f'<html><body style="font-family:Arial,sans-serif;color:#17212b;max-width:850px;margin:auto"><h2>{esc(cfg["report"]["title"])}</h2>', f'<p>Generated: {esc(now.astimezone(tz).strftime("%Y-%m-%d %I:%M %p %Z"))}</p>']
-    summary_rows = rows if cfg['report']['include'].get('pipeline_status', True) else []
-    for r in summary_rows:
-        c = colors[r['color']]
-        parts.append(f'<div style="padding:7px 0;border-bottom:1px solid #ddd"><strong>{esc(r["label"])}</strong> — <strong style="color:{c}">{esc(r["status"])}</strong>' + (' <span style="color:#b42318">[STALE]</span>' if r['stale'] else '') + '</div>')
-    if any('log' in row for row in rows):
-        parts.append('<h3>Local pipeline logs</h3><p>Latest matching committed files. Times use the last timestamp in each log when available.</p>')
+    report = cfg['report']
+    inc = report['include']
+    def esc(v):
+        return html.escape(str(v))
+    def table(head, lines):
+        style = 'padding:7px 4px;text-align:left;border-bottom:1px solid #dae2ec'
+        return ('<table style="width:100%;border-collapse:collapse;font-size:13px"><tr>' +
+                ''.join(f'<th style="{style};background:#eaf0f6">{esc(c)}</th>' for c in head) +
+                '</tr>' + ''.join('<tr>'+''.join(f'<td style="{style}">{c}</td>' for c in line)+'</tr>' for line in lines)+'</table>')
+    parts = ['<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>'
+             '<body style="margin:0;background:#eff3f7;font:15px/1.5 Arial,sans-serif;color:#142c42">'
+             '<div style="max-width:780px;margin:auto;background:white;padding:18px;overflow-wrap:anywhere">',
+             f'<h2 style="margin:0">{esc(report["title"])}</h2>',
+             '<p style="color:#526579;margin-top:2px">'+now.astimezone(tz).strftime('%B %d, %Y · %I:%M %p %Z')+'</p>']
+    colors = {'good':'#086949','bad':'#ad2929','unknown':'#855500'}
+    if inc.get('pipeline_status') or inc.get('timestamps'):
+        head = ['Pipeline']
+        if inc.get('pipeline_status'):
+            head += ['Run', 'Alerts']
+        if inc.get('timestamps'):
+            head += ['JSON time', 'Age']
+        lines = []
         for row in rows:
-            if 'log' in row:
-                parts.append(f'<h4>{esc(row["label"])}</h4>{row["log"]}')
-    for heading in ('Warnings', 'Fatal errors / failed steps', 'Missing predictions, odds and IDs', 'Game and bet counts', 'Missing output files', 'Model health and validation'):
-        if any(r['sections'][heading] for r in rows):
-            parts.append(f'<h3 style="margin-top:24px">{esc(heading)}</h3>')
-            for r in rows:
-                items = r['sections'][heading]
-                if items:
-                    parts.append(f'<h4>{esc(r["label"])}</h4><ul>')
-                    parts.extend(f'<li>{esc(item)}</li>' for item in items)
-                    parts.append('</ul>')
-    if cfg['report']['include'].get('timestamps', True):
-        parts.append('<h3>Report freshness</h3><table style="border-collapse:collapse;width:100%"><tr><th align="left">Pipeline</th><th align="left">JSON generated</th><th align="left">Age</th><th align="left">Freshness</th></tr>')
-        for r in rows:
-            when = r['timestamp'].astimezone(tz).strftime('%Y-%m-%d %I:%M %p %Z') if r['timestamp'] else 'Unknown'
-            parts.append(f'<tr><td>{esc(r["label"])}</td><td>{esc(when)}</td><td>{esc(str(r["age"]) + " hours" if r["age"] is not None else "Unknown")}</td><td>{"STALE" if r["stale"] else "Fresh"}</td></tr>')
-        parts.append('</table>')
-    parts.append('<p style="font-size:12px;color:#666">Pipeline summary statuses reflect repository JSON data, not live GitHub Actions queries. Missing output may be expected when there are no games or events. A healthy report does not independently prove workflow success.</p></body></html>')
+            line = ['<b>'+esc(row['label'])+'</b>']
+            if inc.get('pipeline_status'):
+                status = f'<b style="color:{colors[row["color"]]}">{esc(row["status"])}</b>'
+                log = row.get('log', {})
+                log_problem = ('[STALE]' in log.get('timing', '') or
+                               log.get('outcome') in ('FAILED', 'FAILURE', 'ERROR', 'Completion unconfirmed'))
+                alerts = []
+                if row['color'] == 'bad':
+                    alerts.append('Failed')
+                if row['color'] == 'unknown':
+                    alerts.append('Unconfirmed')
+                if log_problem:
+                    alerts.append('Log issue')
+                for heading in row['sections']:
+                    if heading == 'Model health and validation':
+                        continue
+                    category = {'Log warnings': 'Warnings', 'Fatal errors / failed steps': 'Errors',
+                                'Missing predictions, odds and IDs': 'Coverage',
+                                'Missing output files': 'Missing files'}.get(heading, heading)
+                    alerts.append(category)
+                if row['stale']:
+                    alerts.append('Stale')
+                review = ', '.join(uniq(alerts)) or '—'
+                line.extend([status, f'<b style="color:#925308">{review}</b>'])
+            if inc.get('timestamps'):
+                line += [row['timestamp'].astimezone(tz).strftime('%b %d %H:%M %Z') if row['timestamp'] else 'Unknown',
+                         f'{row["age"]:.1f} h' if row['age'] is not None else '—']
+                if row['stale'] and not inc.get('pipeline_status'):
+                    line[-1] += ' STALE'
+            lines.append(line)
+        parts.append(table(head,lines))
+    for row in rows:
+        log = row.get('log')
+        if row['key'] == 'ufc' and not row['counts'] and not row['sections'] and row['color'] == 'good' and log and log['outcome'] == 'SUCCESS' and '[STALE]' not in log['timing']:
+            continue
+        if not (log or row['sections'] or row['counts'] or row.get('note')):
+            continue
+        parts.append(f'<h3 style="border-top:2px solid #146b74;padding-top:10px;margin:24px 0 6px">{esc(row["label"])}</h3>')
+        for title, values in row['sections'].items():
+            limit = int(report['log_items_per_category'] if title in ('Log errors','Log warnings') else report['max_items_per_section'])
+            parts.append('<b>'+esc(title)+'</b><ul style="padding-left:20px;margin:2px 0 10px">')
+            parts.extend('<li>'+esc(v)+'</li>' for v in values[:limit])
+            if len(values)>limit:
+                parts.append(f'<li>{len(values)-limit} additional items</li>')
+            parts.append('</ul>')
+        if row.get('note'):
+            parts.append('<p>'+esc(row['note'])+'</p>')
+        if inc.get('counts') and row.get('games'):
+            parts.append('<p>' + '<br>'.join(esc(game) for game in row['games']) + '</p>')
+        if row['counts']:
+            parts.append(table(['League','Games' if row['key']!='ufc' else 'Fights','Pred.','Odds','Merged','Bets'],
+                               [[esc(v) for v in line] for line in row['counts']]))
+        for detail in row.get('extra', []):
+            parts.append(f'<p style="font-size:13px">{esc(detail)}</p>')
+        if log:
+            name = esc(log['name'])
+            if inc.get('log_links'):
+                name = f'<a style="color:#166485" href="{esc(log["link"])}">{name}</a>'
+            parts.append(f'<p style="font-size:13px;color:#44586b">Log · <b>{esc(log["outcome"])}</b> · {esc(log["timing"])}<br>{name}</p>')
+    parts.append('<p style="font-size:12px;color:#506074">Game counts use the report date in New York. Pipeline warnings may cover earlier data. A successful run may still have warnings. A dash indicates an unavailable or hidden value.</p></div></body></html>')
     return ''.join(parts)
 
 
