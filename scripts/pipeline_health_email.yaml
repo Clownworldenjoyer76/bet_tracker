@@ -106,3 +106,73 @@ email:
   subject_prefix: '[Bet Tracker] Pipeline Health'
   from_name: Bet Tracker
   smtp_security: starttls
+
+# Independent of the current pipeline switches. Remove a tally or graded
+# path to omit that section for the league. Date = prior New York day.
+# NFL Props paths use the requested 2026 season. Update both at rollover.
+results:
+  previous_day: true
+  show_selections: true
+  market_tallies: true
+  branch: main
+  sources:
+    MLB:
+      repository: Clownworldenjoyer76/baseball
+      graded: docs/win/baseball/mlb/05_final_scores/results/graded/MLB_final.csv
+      tally: docs/win/baseball/mlb/05_final_scores/mlb_summary_overall.csv
+    NBA:
+      repository: Clownworldenjoyer76/basketball
+      graded: docs/win/basketball/05_final_scores/results/nba/graded/NBA_final.csv
+      tally: docs/win/basketball/05_final_scores/nba_summary_overall.csv
+    NCAAM:
+      repository: Clownworldenjoyer76/basketball
+      graded: docs/win/basketball/05_final_scores/results/ncaam/graded/NCAAM_final.csv
+      tally: docs/win/basketball/05_final_scores/ncaam_summary_overall.csv
+    WNBA:
+      repository: Clownworldenjoyer76/basketball
+      graded: docs/win/basketball/05_final_scores/results/wnba/graded/WNBA_final.csv
+      tally: docs/win/basketball/05_final_scores/wnba_summary_overall.csv
+    CFB:
+      repository: Clownworldenjoyer76/football_for_mat
+      graded: docs/win/football/cfb/04_final_results/graded/week_{week}_CFB_graded.csv
+      tally: docs/win/football/cfb/04_final_results/cfb_summary_overall.csv
+    NFL:
+      repository: Clownworldenjoyer76/football_for_mat
+      graded: docs/win/football/nfl/04_final_results/results/graded/NFL_final.csv
+      tally: docs/win/football/nfl/04_final_results/nfl_summary_overall.csv
+    NFL Props:
+      repository: Clownworldenjoyer76/football_for_mat
+      graded: docs/win/football/prop_engine/05_final/graded/2026/2026_all_props_graded.csv
+      tally: docs/win/football/prop_engine/05_final/reports/2026/by_prop_type.csv
+    NHL:
+      repository: Clownworldenjoyer76/hockey
+      graded: docs/win/hockey/nhl/05_final_scores/graded/NHL_final.csv
+      tally: docs/win/hockey/nhl/05_final_scores/nhl_market_tally.csv
+    UFC:
+      repository: Clownworldenjoyer76/ufc
+      graded: docs/win/mma/ufc/04_final/graded/{date}_ufc_graded.csv
+      selected: docs/win/mma/ufc/03_select/{date}_ufc_select.csv
+      tally: docs/win/mma/ufc/04_final/ufc_summary_overall.csv
+    All Soccer:
+      repository: Clownworldenjoyer76/soccer
+      graded: docs/win/soccer/05_final_scores/results/graded/{date}_results_SOCCER.csv
+      selected: docs/win/soccer/04_select/locked/{date}_soccer_bets.csv
+      tally: docs/win/soccer/05_final_scores/all_soccer_market_tally.csv
+    Bundesliga:
+      repository: Clownworldenjoyer76/soccer
+      tally: docs/win/soccer/05_final_scores/bundesliga_market_tally.csv
+    EPL:
+      repository: Clownworldenjoyer76/soccer
+      tally: docs/win/soccer/05_final_scores/epl_market_tally.csv
+    La Liga:
+      repository: Clownworldenjoyer76/soccer
+      tally: docs/win/soccer/05_final_scores/laliga_market_tally.csv
+    Ligue 1:
+      repository: Clownworldenjoyer76/soccer
+      tally: docs/win/soccer/05_final_scores/ligue1_market_tally.csv
+    MLS:
+      repository: Clownworldenjoyer76/soccer
+      tally: docs/win/soccer/05_final_scores/mls_market_tally.csv
+    Serie A:
+      repository: Clownworldenjoyer76/soccer
+      tally: docs/win/soccer/05_final_scores/seriea_market_tally.csv

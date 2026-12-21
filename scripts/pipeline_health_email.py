@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only pipeline health digest; SMTP sending is optional."""
 import argparse
+from urllib.error import HTTPError
 import csv
 import io
 from collections import Counter, defaultdict
@@ -14,7 +15,7 @@ import os
 import re
 import smtplib
 import ssl
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
 from email.utils import formataddr, getaddresses
 from pathlib import Path
@@ -683,6 +684,314 @@ def build(cfg, root):
     return now, tz, rows
 
 
+# Daily records and published market summaries use independent source lists.
+SOCCER_NAMES = {'bundesliga': 'Bundesliga', 'epl': 'EPL', 'laliga': 'La Liga',
+                'ligue1': 'Ligue 1', 'mls': 'MLS', 'seriea': 'Serie A'}
+BASKETBALL = ('NBA', 'NCAAM', 'WNBA')
+DETAIL_FIELDS = {
+    'NHL': 'away_team home_team market_type bet_side line bet_result',
+    'CFB': 'away_team home_team home_spread total selections wins losses pushes',
+    'NFL': 'away_team home_team market selection result',
+    'NFL Props': 'player_name pick pick_prob prop_type final_stat grade',
+    'MLB': 'game_time home_team away_team market_type bet_side line bet_result',
+    'UFC': 'fighter_1 fighter_2 bet match_result',
+    'All Soccer': 'league home_team away_team market side bet_result',
+    **{k: 'home_team away_team bet_side market_type bet_result' for k in BASKETBALL},
+}
+RESULT_ERRORS = FETCH_ERRORS + (OverflowError, IndexError, AttributeError)
+
+
+def read_results_file(repo, branch, path):
+    # Raw contents allow seasonal CSVs larger than the inline base64 limit.
+    if not re.fullmatch(r'[\w.-]+/[\w.-]+', repo) or '..' in path.split('/'):
+        raise ValueError('Invalid result source')
+    url = f'https://api.github.com/repos/{repo}/contents/{quote(path)}?ref={quote(branch, safe="")}'
+    req = Request(url, headers={'Accept': 'application/vnd.github.raw+json',
+                                'User-Agent': 'bet-tracker-health'})
+    if os.getenv('GITHUB_TOKEN'):
+        req.add_unredirected_header('Authorization', 'Bearer ' + os.environ['GITHUB_TOKEN'])
+    with urlopen(req, timeout=25) as response:
+        return response.read().decode('utf-8-sig')
+
+
+def result_csv(text, required):
+    reader = csv.DictReader(io.StringIO(text.lstrip('\ufeff')))
+    missing = set(required) - set(reader.fieldnames or [])
+    if missing:
+        raise ValueError('Missing fields ' + ', '.join(sorted(missing)))
+    for record in reader:
+        if None in record or None in record.values():
+            raise ValueError(f'Malformed CSV row {reader.line_num}')
+        yield {k: v.strip() for k, v in record.items()}
+
+
+def result_date(value):
+    return datetime.strptime(value.replace('_', '-'), '%Y-%m-%d').date()
+
+
+def day_sources(name, spec, branch, day):
+    repo = spec['repository']
+    path = spec['graded'].replace('{date}', day.strftime('%Y_%m_%d'))
+    if '{week}' in path:
+        directory, pattern = path.rsplit('/', 1)
+        endpoint = f'contents/{quote(directory)}?ref={quote(branch, safe="")}'
+        listing = github_json(repo, endpoint)
+        if not isinstance(listing, list) or len(listing) >= 1000:
+            raise ValueError('Incomplete weekly file list')
+        rx = re.escape(pattern).replace(re.escape('{week}'), r'\d+')
+        files = sorted(x['name'] for x in listing if re.fullmatch(rx, x['name']))
+        if not files:
+            raise ValueError('No weekly grades found')
+        for filename in files:
+            yield read_results_file(repo, branch, directory + '/' + filename)
+        return
+    try:
+        yield read_results_file(repo, branch, path)
+    except HTTPError as exc:
+        if exc.code != 404 or 'selected' not in spec:
+            raise
+        # Daily graders may omit zero-pick dates. Check selections first.
+        selected = spec['selected'].format(date=day.strftime('%Y_%m_%d'))
+        try:
+            picks = read_results_file(repo, branch, selected)
+        except HTTPError as missing:
+            if name != 'UFC' or missing.code != 404:
+                raise
+            # Verify the UFC selection directory exists before assuming no card.
+            folder, file = selected.rsplit('/', 1)
+            listing = github_json(repo, f'contents/{quote(folder)}?ref={quote(branch, safe="")}')
+            if (not isinstance(listing, list) or len(listing) >= 1000
+                    or not any(x['name'].endswith('_ufc_select.csv') for x in listing)
+                    or any(x['name'] == file for x in listing)):
+                raise ValueError('UFC date could not be verified')
+            return
+        if list(result_csv(picks, ['match_date'])):
+            raise ValueError('Selections exist but grading file is unavailable')
+
+
+def count_value(value):
+    n = int(value)
+    if n < 0:
+        raise ValueError('Negative count')
+    return n
+
+
+def outcome(raw):
+    value = raw.strip().lower()
+    return {'w':'W', 'win':'W', 'won':'W', 'l':'L', 'loss':'L', 'lost':'L',
+            'p':'P', 'push':'P', 'void':'V', 'voided':'V',
+            'pending':'U', 'ungraded':'U', 'missing score':'U', '':'U'}.get(value, 'U')
+
+
+def cfb_picks(r):
+    selected = count_value(r['selected_bets'])
+    if not selected:
+        return [], Counter()
+    choices, grades = [], Counter()
+    for market, label in [('ml','ML'), ('spread','Spread'), ('total','Total')]:
+        if not count_value(r[market+'_selected']):
+            continue
+        side = r[market+'_selection'].lower()
+        if market == 'total' and side in ('over','under'):
+            choice = side.title() + ' ' + (r.get('total_line') or r['total'])
+        elif market != 'total' and side in ('home','away'):
+            choice = r[side+'_team']
+            if market == 'spread':
+                line = r.get('spread_line') or r.get('spread_'+side+'_line')
+                number = float(line) if line else float(r['home_spread']) * (1 if side=='home' else -1)
+                choice += f' {number:+g}'
+        else:
+            raise ValueError('Invalid CFB selection')
+        grade = r[market+'_grade']
+        choices.append(f'{label} {choice} ({grade.title()})')
+        grades[outcome(grade)] += 1
+    if selected != len(choices) or any(grades[g] != count_value(r[k])
+                                       for g,k in zip('WLP', ('wins','losses','pushes'))):
+        raise ValueError('Inconsistent CFB grades for game ' + r['game_id'])
+    return choices, grades
+
+
+def day_league(name, spec, branch, day):
+    fields = DETAIL_FIELDS[name].split()
+    required = set(fields) - {'selections'}
+    if name == 'CFB':
+        required.update('game_id selected_bets ml_selected spread_selected total_selected'.split())
+    groups = defaultdict(list)
+    seen = set()
+    for data in day_sources(name, spec, branch, day):
+        headers = next(csv.reader(io.StringIO(data.lstrip('\ufeff'))), [])
+        date_field = 'match_date' if name == 'All Soccer' or (name == 'UFC' and 'game_date' not in headers) else 'game_date'
+        for r in result_csv(data, required | {date_field}):
+            if result_date(r[date_field]) != day:
+                continue
+            league = name
+            if name == 'CFB':
+                picks, grades = cfb_picks(r)
+                if not picks:
+                    continue
+                if r['game_id'] in seen:
+                    raise ValueError('Duplicate selected CFB game')
+                seen.add(r['game_id'])
+                r['selections'] = ' · '.join(picks)
+            else:
+                if name == 'All Soccer':
+                    code = re.sub('[^a-z0-9]', '', r['league'].lower())
+                    league = SOCCER_NAMES[code]
+                    r['league'] = league
+                if name == 'UFC':
+                    bet = r['bet'].lower()
+                    if bet in ('', 'none', 'no bet', 'no_bet', '0'):
+                        continue
+                    if bet in ('fighter_1', 'fighter_2'):
+                        r['bet'] = r[bet]
+                if name == 'NFL Props' and r['pick_prob']:
+                    r['pick_prob'] = f"{float(r['pick_prob']):.2%}"
+                if name == 'NFL' and r.get('line') and r['market'].lower() != 'moneyline':
+                    r['selection'] += ' ' + r['line']
+                grades = Counter([outcome(r[fields[-1]])])
+            groups[league].append(([r[field] for field in fields], grades))
+    return groups
+
+
+def escaped(value):
+    return html.escape(str(value), quote=True)
+
+
+def compact_table(headers, lines):
+    # Keep the email readable in clients that strip stylesheets.
+    market = headers[-1] == 'Win %'
+    records = headers[-1] == 'Selections' and headers[0] == 'League'
+    parts = ['<table width="100%" cellspacing="0" cellpadding="5" style="border-collapse:collapse;font-size:12px;line-height:1.35;text-align:left">',
+             '<tr bgcolor="#deebf1">']
+    for i, title in enumerate(headers):
+        align = 'right' if i and (market or records) else 'left'
+        width = ' width="38%"' if market and not i else ''
+        parts.append(f'<th align="{align}"{width}>{escaped(title)}</th>')
+    parts.append('</tr>')
+    palette = {'win':'#09664d', 'loss':'#a82a32', 'push':'#6b5284', 'ungraded':'#975200'}
+    for i, line in enumerate(lines):
+        bg = '#f1f6f8' if i % 2 else '#ffffff'
+        if records and not i:
+            bg = '#d5f2e8'
+        parts.append(f'<tr bgcolor="{bg}">')
+        for j, x in enumerate(line):
+            value = escaped(x) if x != '' else '—'
+            attr = ' align="right"' if j and (market or records) else ''
+            if market and j == len(line)-1:
+                attr += ' width="18%" style="color:#075e54;font-weight:bold"'
+            elif records and (not i or j == 0):
+                value = '<b>' + value + '</b>'
+            elif j == len(line)-1 and str(x).lower() in palette:
+                color = palette[str(x).lower()]
+                value = f'<b style="color:{color}">{value}</b>'
+            elif headers[j] == 'Prop Type':
+                value = escaped(fmt(x))
+            parts.append(f'<td{attr}>{value}</td>')
+        parts.append('</tr>')
+    parts.append('</table>')
+    return ''.join(parts)
+
+
+def record_text(grades):
+    label = '–'.join(str(grades[g]) for g in 'WLP')
+    for tag, word in [('V','void'), ('U','ungraded')]:
+        if grades[tag]:
+            label += f' · {grades[tag]} {word}'
+    return label
+
+
+def section_bar(label):
+    return f'<h3 style="background:#15364d;color:white;padding:10px 12px;margin:20px 0 8px">{escaped(label)}</h3>'
+
+
+def previous_day_html(options, day):
+    total, records, details, empty, errors = Counter(), [], [], [], []
+    for name, spec in options['sources'].items():
+        if not spec.get('graded'):
+            continue
+        try:
+            grouped = day_league(name, spec, options['branch'], day)
+        except RESULT_ERRORS as exc:
+            print('Daily grades unavailable', name, exc)
+            errors.append(name)
+            continue
+        leagues = SOCCER_NAMES.values() if name == 'All Soccer' else [name]
+        for league in leagues:
+            bets = grouped.get(league, [])
+            if not bets:
+                empty.append(league)
+                continue
+            grades = Counter()
+            for _, counts in bets:
+                grades.update(counts)
+            total.update(grades)
+            records.append((league, record_text(grades), sum(grades.values())))
+            if options.get('show_selections', True):
+                headers = [field.replace('_',' ').title() for field in DETAIL_FIELDS[name].split()]
+                details.append(f'<h4 style="color:#116466;margin:14px 0 4px">{escaped(league)} · {record_text(grades)}</h4>')
+                if len(headers) > 6:
+                    # Use two lines per matchup for wider CFB and MLB records.
+                    split = 2 if name == 'CFB' else 3
+                    rows = []
+                    for values, _ in bets:
+                        matchup = ' · '.join(f'{h} {v}' for h, v in zip(headers[:split], values[:split]))
+                        rows.append([matchup] + values[split:])
+                    details.append(compact_table(['Game'] + headers[split:], rows))
+                else:
+                    details.append(compact_table(headers, [values for values, _ in bets]))
+    overall = 'Overall (partial)' if errors else 'Overall'
+    summary = [(overall, record_text(total) if records or not errors else 'Unavailable', sum(total.values()) if records or not errors else '—')]
+    parts = [section_bar(day.strftime('Bet results · %B %d, %Y')),
+             compact_table(['League','Wins – Losses – Pushes','Selections'], summary + records)]
+    if empty:
+        parts.append('<p><b>No Bets in</b> ' + escaped(', '.join(empty)) + '</p>')
+    if errors:
+        parts.append('<p style="color:#a43420">Excluded from the record because grades could not be verified — ' + escaped(', '.join(errors)) + '.</p>')
+    return ''.join(parts + details)
+
+
+def market_rows(text):
+    lines = []
+    headers = next(csv.reader(io.StringIO(text.lstrip('\ufeff'))), [])
+    for r in result_csv(text, ['prop_type' if 'prop_type' in headers else 'market_type']):
+        if 'side_group' in r and (r['side_group'] != 'ALL' or r.get('variable') != 'ALL'):
+            continue
+        props = 'prop_type' in r
+        if props:
+            market = r['prop_type'].replace('_',' ').title()
+        elif 'market' in r:
+            market = {'btts':'Both teams score', 'match_odds':'Match odds', 'total25':'Total 2.5',
+                      'total35':'Total 3.5'}.get(r['market'], fmt(r['market'])) + ' · ' + fmt(r['market_type'])
+        else:
+            market = fmt(r['market_type'])
+        keys = ('wins','losses','pushes') if props else ('Win','Loss','Push')
+        w,l,p = [count_value(r[k]) for k in keys]
+        n = count_value(r['graded_bets' if props else 'Total'])
+        if n != w+l+p:
+            raise ValueError('Inconsistent market total')
+        rate = r['win_rate' if props else 'Win_Pct']
+        pct = f'{float(rate):.2%}' if rate and w+l else '—'
+        lines.append([market, w, l, p, n, pct])
+    return lines
+
+
+def market_html(options):
+    parts = [section_bar('Market tallies'),
+             '<p style="font-size:13px">Full published records for each market. Graded totals include pushes. Win rates use the source reports.</p>']
+    for league, spec in options['sources'].items():
+        if not spec.get('tally'):
+            continue
+        parts.append(f'<h4 style="color:#116466;margin:15px 0 4px">{escaped(league)}</h4>')
+        try:
+            data = read_results_file(spec['repository'], options['branch'], spec['tally'])
+            rows = market_rows(data)
+            parts.append(compact_table(['Market','W','L','P','Graded','Win %'], rows) if rows else '<p>No market rows reported.</p>')
+        except RESULT_ERRORS as exc:
+            print('Market data unavailable', league, exc)
+            parts.append('<p style="color:#a43420">Market report unavailable.</p>')
+    return ''.join(parts)
+
+
 def render(cfg, now, tz, rows):
     report = cfg['report']
     inc = report['include']
@@ -693,11 +1002,16 @@ def render(cfg, now, tz, rows):
         return ('<table style="width:100%;border-collapse:collapse;font-size:13px"><tr>' +
                 ''.join(f'<th style="{style};background:#eaf0f6">{esc(c)}</th>' for c in head) +
                 '</tr>' + ''.join('<tr>'+''.join(f'<td style="{style}">{c}</td>' for c in line)+'</tr>' for line in lines)+'</table>')
-    parts = ['<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>'
+    parts = ['<html><head><style>@media only screen and (max-width:520px){td,th{padding:4px 2px!important;font-size:11px!important;overflow-wrap:anywhere}table{width:100%!important}}</style><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>'
              '<body style="margin:0;background:#eff3f7;font:15px/1.5 Arial,sans-serif;color:#142c42">'
              '<div style="max-width:780px;margin:auto;background:white;padding:18px;overflow-wrap:anywhere">',
              f'<h2 style="margin:0">{esc(report["title"])}</h2>',
              '<p style="color:#526579;margin-top:2px">'+now.astimezone(tz).strftime('%B %d, %Y · %I:%M %p %Z')+'</p>']
+    options = cfg.get('results', {})
+    if options.get('previous_day'):
+        day = now.astimezone(ZoneInfo('America/New_York')).date() - timedelta(days=1)
+        parts.append(previous_day_html(options, day))
+        parts.append(section_bar('Pipeline health · today'))
     colors = {'good':'#086949','bad':'#ad2929','unknown':'#855500'}
     if inc.get('pipeline_status') or inc.get('timestamps'):
         head = ['Pipeline']
@@ -766,6 +1080,8 @@ def render(cfg, now, tz, rows):
             if inc.get('log_links'):
                 name = f'<a style="color:#166485" href="{esc(log["link"])}">{name}</a>'
             parts.append(f'<p style="font-size:13px;color:#44586b">Log · <b>{esc(log["outcome"])}</b> · {esc(log["timing"])}<br>{name}</p>')
+    if options.get('market_tallies'):
+        parts.append(market_html(options))
     parts.append('<p style="font-size:12px;color:#506074">Game counts use the report date in New York. Pipeline warnings may cover earlier data. A successful run may still have warnings. A dash indicates an unavailable or hidden value.</p></div></body></html>')
     return ''.join(parts)
 
