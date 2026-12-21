@@ -27,11 +27,14 @@ pipelines:
     enabled: true
   nfl:
     label: NFL
+    qb_map: docs/win/football/nfl/config/mapping/qb_map_nfl.csv
+    team_master: docs/win/football/nfl/data/master/team_master.csv
     reports_repository: Clownworldenjoyer76/football_for_mat
     reports_branch: main
     enabled: true
   nhl:
     label: NHL
+    calibration_log: docs/win/hockey/nhl/errors/02_juice/validate_juice_config.txt
     status_csv: docs/win/hockey/nhl/05_final_scores/intermediate/nhl_game_status.csv
     enabled: true
     log:
@@ -88,6 +91,9 @@ report:
     local_logs: true       # false skips all log requests
     log_errors: true
     log_warnings: true
+    historical_ids: true       # separate from today's alerts
+    future_ids: true
+    successful_fallbacks: true # informational only
     log_links: true
   include_full_game_id_lists: false
   include_zero_counts: true

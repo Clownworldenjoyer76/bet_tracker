@@ -204,7 +204,7 @@ def log_source(spec):
         raise ValueError(f'{name} exceeds 32 MiB')
     blob = github_json(repository, 'git/blobs/' + item['sha'])
     raw = base64.b64decode(blob['content'])
-    encoding = 'utf-16' if raw.startswith((b'\\xff\\xfe', b'\\xfe\\xff')) else 'utf-8-sig'
+    encoding = 'utf-16' if raw.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
     link = f'https://github.com/{repository}/blob/{branch}/' + quote(directory + '/' + name)
     return name, stamp, link, raw.decode(encoding, errors='replace')
 
@@ -216,13 +216,20 @@ def log_details(spec, report, now, tz):
     name, stamp, link, content = log_source(spec)
     errors, warnings = [], []
     outcome = 'Completion unconfirmed'
-    last = None
+    last = validation_time = war_verified = None
     for line in content.splitlines():
         line = line.strip()
         timestamp = LOG_TIME.match(line)
         if timestamp:
             last = datetime.fromisoformat(timestamp[1])
             line = line[timestamp.end():]
+        if line.startswith('START ') and line.endswith('validate_juice_config.py') and last:
+            validation_time = last.replace(tzinfo=ZoneInfo(report['log_timezone']))
+        if line.startswith('WAR VERIFIED | games='):
+            war_verified = line.split('games=')[1].split()[0]
+        if 'All official TOI sources failed' in line:
+            errors.append(line)
+            continue
         end = re.match(r'Finished\. Result:\s*(\w+)', line, re.I)
         if end:
             outcome = end[1].upper()
@@ -247,7 +254,8 @@ def log_details(spec, report, now, tz):
     else:
         timing = 'Time unknown [STALE]'
     return dict(name=name, link=link, timing=timing, outcome=outcome,
-                when=when, errors=errors, warnings=warnings)
+                when=when, errors=errors, warnings=warnings,
+                validation_time=validation_time, war_verified=war_verified)
 
 
 FETCH_ERRORS = (OSError, ValueError, KeyError, TypeError, HTTPException, csv.Error)
@@ -294,7 +302,11 @@ def stage_messages(doc, settings, row):
                     odds.add(detail['game_id'])
                     continue
                 if name == 'build_qb_map' and 'count' in detail and 'depth' in msg:
-                    msg = f"{detail['count']} roster QBs missing from depth charts. Depth fields left blank."
+                    msg = quarterback_context(settings, row, detail)
+                    if msg is None:
+                        filtered = True
+                        row['other_qbs'] = detail['count']
+                        continue
                 elif name == 'build_weekly_schedule' and 'count' in detail and 'odds' in msg:
                     if 'week_missing' in row:
                         filtered = True
@@ -336,25 +348,113 @@ def upcoming(doc, settings, stamp):
                for g in games)
 
 
-def group_logs(lines):
+INFO_HEADINGS = {'Model health and validation', 'Historical IDs', 'Future IDs',
+                 'Successful fallbacks', 'Other teams'}
+
+
+def quarterback_context(settings, row, detail):
+    """The report samples only ten QBs. Verify the full list before ruling teams out."""
+    count = int(detail['count'])
+    generic = f"{count} roster QBs lack depth entries. Today's matchup impact is unverified."
+    if 'teams' not in row:
+        return generic
+    if not row['teams']:
+        return None
+    try:
+        def records(key):
+            raw = source_file(settings['reports_repository'], settings['reports_branch'], settings[key])
+            return list(csv.DictReader(io.StringIO(raw)))
+        names = {t['canonical_team']: t['team_abbr'] for t in records('team_master')}
+        teams = {names[t] for t in row['teams']}
+        qbs = records('qb_map')
+        gaps = [q for q in qbs if not q['depth_chart_rank'].strip()]
+        ids = {(q['team_abbr'], q['player_id']) for q in gaps}
+        if len(ids) != count or len(gaps) != count or not all(
+                (q['team_abbr'], str(q['player_id'])) in ids for q in detail.get('examples', [])):
+            return generic
+        if not teams.issubset({q['team_abbr'] for q in qbs}):
+            return generic
+        affected = [q for q in gaps if q['team_abbr'] in teams]
+        missing_starter = sorted(teams - {q['team_abbr'] for q in qbs if q['starter_flag'] == '1'})
+        if not affected and not missing_starter:
+            return None
+        parts = []
+        if affected:
+            players = ', '.join(f"{q['qb_name']} ({q['team_abbr']})" for q in affected)
+            parts.append(f"Missing from today's QB depth charts — {players}.")
+        if missing_starter:
+            parts.append('No mapped starter for ' + ', '.join(missing_starter) + '.')
+        else:
+            parts.append("The QB map lists a starter for each team playing today.")
+        return ' '.join(parts)
+    except FETCH_ERRORS:
+        return generic
+
+
+def calibration_detail(log, settings, total):
+    spec = settings['log']
+    data = source_file(spec['repository'], spec['branch'], settings['calibration_log'])
+    start = re.search(r'validate_juice_config RUN (\S+)', data)
+    run = parse_dt(start[1]) if start else None
+    if not run or not log['validation_time'] or abs((run-log['validation_time']).total_seconds()) > 60:
+        raise ValueError('unmatched validation run')
+    warnings = [line.split(' | ') for line in data.splitlines() if ' | WARNING | ' in line]
+    if len(warnings) != total or 'STATUS: SUCCESS' not in data or not all(
+            len(w) >= 4 and w[2] == 'UNSAFE ADJUSTED DECIMAL POSSIBLE' for w in warnings):
+        raise ValueError('unconfirmed calibration categories')
+    labels = {'nhl_moneyline_juice.csv': 'moneyline', 'nhl_puck_line_juice.csv': 'puck line',
+              'nhl_total_juice.csv': 'totals'}
+    groups = Counter(labels.get(w[3], w[3]) for w in warnings)
+    numbers = ', '.join(f'{n} {label}' for label, n in groups.most_common())
+    return (f'Calibration passed with 0 errors. {total} settings ({numbers}) can produce '
+            'decimal odds of 1.00 or less at extreme input values. The validator checks configuration rules, '
+            'so this count does not measure affected games.')
+
+
+def group_logs(log, settings, sections, today, inc):
     skipped = defaultdict(Counter)
     fallback = defaultdict(set)
     other = []
-    for line in lines:
+    for line in log['warnings']:
         match = re.search(r'blank game_id in .*?(\d{4}_\d\d_\d\d)_([\w]+)\.csv', line)
+        calibration = re.search(r'NHL Stage 02 calibration validation complete: 0 errors, (\d+) warning', line)
         if match:
-            skipped[match[2].upper()][match[1].replace('_', '-')] += 1
+            try:
+                day = datetime.strptime(match[1], '%Y_%m_%d').date()
+            except ValueError:
+                other.append(line)
+                continue
+            title = 'Historical IDs' if day < today else 'Future IDs' if day > today else "Today's missing IDs"
+            skipped[title, match[2].upper()][day.isoformat()] += 1
         elif line.startswith('WAR TOI FALLBACK |') and line.count('|') >= 3:
             _, game, source, _ = line.split('|', 3)
             fallback[source.strip()].add(game.strip())
+        elif calibration and settings.get('calibration_log'):
+            try:
+                other.append(calibration_detail(log, settings, int(calibration[1])))
+            except FETCH_ERRORS:
+                other.append(line + ' Matching detail report unavailable.')
         else:
             other.append(line)
     for source, games in fallback.items():
-        other.append(f'WAR time on ice used {source} for {len(games)} games after primary lookup failures.')
-    for league, dates in skipped.items():
-        counts = ', '.join(f'{day} ({n})' for day, n in sorted(dates.items()))
-        label = 'Ligue 1' if league == 'LIGUE1' else league
-        other.append(f'{label} — skipped rows with blank game IDs ({sum(dates.values())}) · {counts}')
+        if inc.get('successful_fallbacks', True):
+            desc = 'official NHL event summaries' if source == 'NHL_EVENT_SUMMARY' else source
+            text = f'Time on ice recovered for {len(games)} games using {desc} after the primary lookup failed.'
+            if log['war_verified']:
+                text += f" WAR verification covered {log['war_verified']} games."
+            sections.setdefault('Successful fallbacks', []).append(text)
+    for title in ("Today's missing IDs", 'Historical IDs', 'Future IDs'):
+        if not inc.get({'Historical IDs':'historical_ids','Future IDs':'future_ids'}.get(title,'log_warnings'), True):
+            continue
+        for (period, league), dates in skipped.items():
+            if title != period:
+                continue
+            label = 'Ligue 1' if league == 'LIGUE1' else league
+            n = sum(dates.values())
+            counts = ', '.join(f'{day} ({v})' for day, v in sorted(dates.items()))
+            description = 'row with a blank game ID' if n == 1 else 'rows with blank game IDs'
+            msg = f"{label} — {n} skipped {description} · {counts}"
+            sections.setdefault(title, []).append(msg)
     return other
 
 
@@ -402,6 +502,7 @@ def football_today(key, doc, settings, now, tz, row):
         local = kickoff.astimezone(tz)
         if local.date() == today:
             games[gid] = local
+    row['teams'] = {schedule[g][side] for g in games for side in ('away_team','home_team')}
     row['games'] = [f"{schedule[g]['away_team']} {'vs.' if schedule[g].get('neutral_site') == '1' else 'at'} {schedule[g]['home_team']} · {t:%I:%M %p %Z}"
                     for g, t in sorted(games.items(), key=lambda pair: pair[1])]
     available = {g for g, game in schedule.items() if game['odds_available'] in ('1','True','true')}
@@ -475,7 +576,7 @@ def prepare(row, doc, settings, cfg, now, tz):
             if inc.get('log_errors'):
                 sections['Log errors'] = log['errors']
             if inc.get('log_warnings'):
-                sections['Log warnings'] = group_logs(log['warnings'])
+                sections['Log warnings'] = group_logs(log, settings, sections, now.astimezone(tz).date(), inc)
         except FETCH_ERRORS as exc:
             sections['Log unavailable'] = [str(exc)]
     if inc.get('missing_outputs') and inc.get('check_nhl_finals') and settings.get('status_csv') and row['timestamp']:
@@ -491,6 +592,8 @@ def prepare(row, doc, settings, cfg, now, tz):
     expanded = {}
     if inc.get('warnings') and inc.get('expand_stage_warnings') and settings.get('reports_repository'):
         expanded = stage_messages(doc, settings, row)
+    if row.get('other_qbs'):
+        sections['Other teams'] = [f"{row['other_qbs']} QB depth gaps, none on today's teams."]
     if key == 'nfl' and 'missing_odds' in row:
         sections['Model health and validation'] = [
             v for v in sections['Model health and validation']
@@ -618,9 +721,9 @@ def render(cfg, now, tz, rows):
                 if log_problem:
                     alerts.append('Log issue')
                 for heading in row['sections']:
-                    if heading == 'Model health and validation':
+                    if heading in INFO_HEADINGS:
                         continue
-                    category = {'Log warnings': 'Warnings', 'Fatal errors / failed steps': 'Errors',
+                    category = {"Today's missing IDs": 'Missing IDs', 'Log warnings': 'Warnings', 'Fatal errors / failed steps': 'Errors',
                                 'Missing predictions, odds and IDs': 'Coverage',
                                 'Missing output files': 'Missing files'}.get(heading, heading)
                     alerts.append(category)
@@ -642,7 +745,7 @@ def render(cfg, now, tz, rows):
         if not (log or row['sections'] or row['counts'] or row.get('note')):
             continue
         parts.append(f'<h3 style="border-top:2px solid #146b74;padding-top:10px;margin:24px 0 6px">{esc(row["label"])}</h3>')
-        for title, values in row['sections'].items():
+        for title, values in sorted(row['sections'].items(), key=lambda pair: pair[0] in INFO_HEADINGS):
             limit = int(report['log_items_per_category'] if title in ('Log errors','Log warnings') else report['max_items_per_section'])
             parts.append('<b>'+esc(title)+'</b><ul style="padding-left:20px;margin:2px 0 10px">')
             parts.extend('<li>'+esc(v)+'</li>' for v in values[:limit])
