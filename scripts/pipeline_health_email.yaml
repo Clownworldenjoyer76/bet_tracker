@@ -1,0 +1,89 @@
+# Set enabled: false to hide an entire pipeline and skip its log download.
+# For combined pipelines (e.g. basketball), this switches the whole sport.
+# Remove a log block or set log.enabled to false for JSON only.
+# Use a directory relative to the repository root. The newest matching
+# filename wins, based on the timestamp in filename_format (Python strptime).
+# Optional: set file to an exact filename to pin it. Keep filename_format
+# for its date, or use the first timestamp inside the log if it differs.
+pipelines:
+  basketball:
+    label: Basketball
+    enabled: true
+    log:
+      enabled: true
+      repository: Clownworldenjoyer76/basketball
+      branch: main
+      directory: local_logs
+      filename_format: 'pipeline_%Y%m%d_%H%M%S.log'
+      file: ''
+  mlb:
+    label: Baseball
+    enabled: true
+  cfb:
+    label: College Football
+    enabled: true
+  nfl:
+    label: NFL
+    enabled: true
+  nhl:
+    label: NHL
+    enabled: true
+    log:
+      enabled: true
+      repository: Clownworldenjoyer76/hockey
+      branch: main
+      directory: local_pipeline_log
+      filename_format: 'nhl_pipeline_%Y_%m_%d.log'
+      file: ''
+  prop_engine:
+    label: NFL Prop Engine
+    enabled: true
+  soccer:
+    label: Soccer
+    enabled: true
+    log:
+      enabled: true
+      repository: Clownworldenjoyer76/soccer
+      branch: main
+      directory: local_pipeline_logs
+      filename_format: 'pipeline_%Y%m%d_%H%M%S.log'
+      file: ''
+  ufc:
+    label: UFC
+    enabled: true
+    log:
+      enabled: true
+      repository: Clownworldenjoyer76/ufc
+      branch: main
+      directory: local_logs
+      filename_format: 'pipeline_%Y%m%d_%H%M%S.log'
+      file: ''
+
+report:
+  title: Bet Tracker - Pipeline Health
+  timezone: America/New_York
+  freshness_hours: 48
+  include:
+    pipeline_status: true
+    warnings: true
+    fatal_errors: true
+    failed_steps: true
+    timestamps: true
+    coverage: true
+    counts: true
+    missing_outputs: true
+    model_health: true
+    local_logs: true       # false skips all log requests
+    log_errors: true
+    log_warnings: true
+    log_links: true
+  include_full_game_id_lists: false
+  include_zero_counts: true
+  max_items_per_section: 100
+  log_items_per_category: 8
+  log_timezone: America/New_York
+  log_freshness_hours: 48
+email:
+  subject_prefix: '[Bet Tracker] Pipeline Health'
+  from_name: Bet Tracker
+  smtp_security: starttls

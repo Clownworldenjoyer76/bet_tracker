@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Read-only pipeline health digest; SMTP sending is optional."""
 import argparse
+import base64
+from http.client import HTTPException
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 import html
 import json
 import os
@@ -158,12 +162,128 @@ def gather(doc, cfg, now):
     return sections
 
 
+def github_json(repository, endpoint):
+    url = f'https://api.github.com/repos/{repository}/{endpoint}'
+    req = Request(url, headers={'Accept': 'application/vnd.github+json',
+                                'User-Agent': 'bet-tracker-health'})
+    with urlopen(req, timeout=12) as response:
+        return json.load(response)
+
+
+def log_source(spec):
+    repository = spec['repository']
+    if not re.fullmatch(r'[\w.-]+/[\w.-]+', repository):
+        raise ValueError('Expected owner/repository')
+    branch = quote(spec.get('branch', 'main'), safe='')
+    directory = spec['directory'].strip('/')
+    pattern = spec.get('filename_format', '')
+    pinned = spec.get('file')
+    # Walk directory trees by SHA to avoid the Contents API's 1,000-file limit.
+    ref = branch
+    for folder in [*directory.split('/'), None]:
+        tree = github_json(repository, 'git/trees/' + ref)
+        if tree.get('truncated'):
+            raise ValueError('Incomplete directory listing')
+        entries = tree['tree']
+        if folder is not None:
+            match = next((e for e in entries if e['type'] == 'tree' and e['path'] == folder), None)
+            if not match:
+                raise ValueError(f'Log directory missing: {directory}')
+            ref = match['sha']
+    matches = []
+    for item in entries:
+        name = item['path']
+        if item['type'] != 'blob' or (pinned and name != pinned):
+            continue
+        try:
+            stamp = datetime.strptime(name, pattern)
+        except ValueError:
+            if not pinned:
+                continue
+            stamp = None
+        matches.append((stamp, name, item))
+    if not matches:
+        raise ValueError(f'No matching log in {directory}: {pinned or pattern}')
+    stamp, name, item = max(matches, key=lambda m: (m[0], m[1]))
+    if item.get('size', 0) > 12 * 1024 * 1024:
+        raise ValueError(f'{name} exceeds 12 MiB')
+    blob = github_json(repository, 'git/blobs/' + item['sha'])
+    raw = base64.b64decode(blob['content'])
+    encoding = 'utf-16' if raw.startswith((b'\\xff\\xfe', b'\\xfe\\xff')) else 'utf-8-sig'
+    link = f'https://github.com/{repository}/blob/{branch}/' + quote(directory + '/' + name)
+    return name, stamp, link, raw.decode(encoding, errors='replace')
+
+
+LOG_TIME = re.compile(r'^\[(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d)\]\s*')
+
+
+def log_details(spec, report, now, tz):
+    name, stamp, link, content = log_source(spec)
+    include = report['include']
+    errors, warnings = [], []
+    outcome = 'Completion unconfirmed'
+    last = None
+    for line in content.splitlines():
+        line = line.strip()
+        timestamp = LOG_TIME.match(line)
+        if timestamp:
+            last = datetime.fromisoformat(timestamp[1])
+            line = line[timestamp.end():]
+        end = re.match(r'Finished\. Result:\s*(\w+)', line, re.I)
+        if end:
+            outcome = end[1].upper()
+        elif re.match(r'OK pipeline_health\.py$', line, re.I):
+            if outcome == 'Completion unconfirmed':
+                outcome = 'Health step completed'
+        elif re.search(r'pipeline health:\s*healthy$', line, re.I):
+            outcome = 'Health reported healthy'
+        if re.match(r'warning: in the working copy of', line, re.I):
+            continue
+        if re.match(r'(?:STATUS:\s*)?(?:FAIL(?:ED|URE)?|ERROR|FATAL|Traceback|[\w.]+Error)\b', line, re.I) or re.search(r'pipeline health:\s*failed|(?<![\w.])[1-9]\d* errors?\b(?!\s*=)', line, re.I):
+            errors.append(line)
+        elif re.match(r'(?:STATUS:\s*)?WARN(?:ING)?\b|^SKIP \(earlier failure\)', line, re.I) or re.search(r'(?<![\w.])[1-9]\d* warnings?\b(?!\s*=)|\bWAR TOI FALLBACK\b', line, re.I):
+            warnings.append(line)
+    when = last or stamp
+    if when:
+        when = when.replace(tzinfo=ZoneInfo(report['log_timezone']))
+        age = (now - when).total_seconds() / 3600
+        timing = when.astimezone(tz).strftime('%Y-%m-%d %I:%M %p %Z')
+        if age > report['log_freshness_hours'] or age < -0.25:
+            timing += ' [STALE]'
+    else:
+        timing = 'Time unknown [STALE]'
+    esc = html.escape
+    source = esc(name)
+    if include.get('log_links'):
+        source = f'<a href="{esc(link)}">{source}</a>'
+    parts = [f'{source} — {esc(timing)}<br><b>{esc(outcome)}</b>']
+    for key, label, lines in [('log_errors', 'Errors', errors), ('log_warnings', 'Warnings', warnings)]:
+        if not include.get(key):
+            continue
+        items = uniq(lines)
+        limit = max(0, int(report['log_items_per_category']))
+        parts.append(f'<br>{label} ({len(items)} unique)')
+        if items and limit:
+            parts.append('<ul>')
+            for message in items[:limit]:
+                message = re.sub(r'https?://\S+', '[URL]', message)
+                message = re.sub(r'(?i)(password|token|secret|api[_-]?key|authorization)\s*[:=].*', r'\1=[redacted]', message)
+                parts.append('<li>' + esc(message[:300]) + '</li>')
+            parts.append('</ul>')
+        if len(items) > limit:
+            parts.append(f' (+{len(items)-limit} more)')
+    return ''.join(parts)
+
+
 def build(cfg, root):
     now = datetime.now(timezone.utc)
     tz = ZoneInfo(cfg['report'].get('timezone', 'America/New_York'))
     max_age = float(cfg['report'].get('freshness_hours', 48))
     rows = []
-    for key, label in cfg['pipelines'].items():
+    for key, settings in cfg['pipelines'].items():
+        if not settings.get('enabled', True):
+            continue
+        label = settings['label']
         path = root / 'frontend' / 'data' / 'pipeline_health' / f'{key}.json'
         error = None
         try:
@@ -180,6 +300,12 @@ def build(cfg, root):
         if error:
             sections['Fatal errors / failed steps'].append('Unable to read JSON: ' + error)
         rows.append(dict(key=key, label=label, status=status, color=color, health=doc.get('status', 'unavailable'), timestamp=stamp, age=age, stale=stale, sections=sections))
+        log = settings.get('log')
+        if cfg['report']['include'].get('local_logs') and log and log.get('enabled', True):
+            try:
+                rows[-1]['log'] = log_details(log, cfg['report'], now, tz)
+            except (OSError, ValueError, KeyError, TypeError, HTTPException) as exc:
+                rows[-1]['log'] = '<b style="color:#b42318">Log unavailable</b> — ' + html.escape(str(exc))
     return now, tz, rows
 
 
@@ -187,9 +313,15 @@ def render(cfg, now, tz, rows):
     esc = lambda v: html.escape(str(v), quote=True)
     colors = {'good': '#16783b', 'bad': '#b42318', 'unknown': '#8a5b00'}
     parts = [f'<html><body style="font-family:Arial,sans-serif;color:#17212b;max-width:850px;margin:auto"><h2>{esc(cfg["report"]["title"])}</h2>', f'<p>Generated: {esc(now.astimezone(tz).strftime("%Y-%m-%d %I:%M %p %Z"))}</p>']
-    for r in rows:
+    summary_rows = rows if cfg['report']['include'].get('pipeline_status', True) else []
+    for r in summary_rows:
         c = colors[r['color']]
         parts.append(f'<div style="padding:7px 0;border-bottom:1px solid #ddd"><strong>{esc(r["label"])}</strong> — <strong style="color:{c}">{esc(r["status"])}</strong>' + (' <span style="color:#b42318">[STALE]</span>' if r['stale'] else '') + '</div>')
+    if any('log' in row for row in rows):
+        parts.append('<h3>Local pipeline logs</h3><p>Latest matching committed files. Times use the last timestamp in each log when available.</p>')
+        for row in rows:
+            if 'log' in row:
+                parts.append(f'<h4>{esc(row["label"])}</h4>{row["log"]}')
     for heading in ('Warnings', 'Fatal errors / failed steps', 'Missing predictions, odds and IDs', 'Game and bet counts', 'Missing output files', 'Model health and validation'):
         if any(r['sections'][heading] for r in rows):
             parts.append(f'<h3 style="margin-top:24px">{esc(heading)}</h3>')
@@ -205,7 +337,7 @@ def render(cfg, now, tz, rows):
             when = r['timestamp'].astimezone(tz).strftime('%Y-%m-%d %I:%M %p %Z') if r['timestamp'] else 'Unknown'
             parts.append(f'<tr><td>{esc(r["label"])}</td><td>{esc(when)}</td><td>{esc(str(r["age"]) + " hours" if r["age"] is not None else "Unknown")}</td><td>{"STALE" if r["stale"] else "Fresh"}</td></tr>')
         parts.append('</table>')
-    parts.append('<p style="font-size:12px;color:#666">Statuses reflect repository JSON data, not live GitHub Actions queries. Missing output may be expected when there are no games or events. A healthy report does not independently prove workflow success.</p></body></html>')
+    parts.append('<p style="font-size:12px;color:#666">Pipeline summary statuses reflect repository JSON data, not live GitHub Actions queries. Missing output may be expected when there are no games or events. A healthy report does not independently prove workflow success.</p></body></html>')
     return ''.join(parts)
 
 
@@ -244,7 +376,7 @@ def send(cfg, html_body, rows):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--config', default='config/pipeline_health_email.yaml')
+    parser.add_argument('--config', default='scripts/pipeline_health_email.yaml')
     parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--output', type=Path, default=Path('pipeline_health_report.html'))
     parser.add_argument('--send', action='store_true')
