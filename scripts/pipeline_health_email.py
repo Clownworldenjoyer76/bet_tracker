@@ -15,6 +15,7 @@ import os
 import re
 import smtplib
 import ssl
+import unicodedata
 from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
 from email.utils import formataddr, getaddresses
@@ -218,6 +219,8 @@ def log_details(spec, report, now, tz):
     errors, warnings = [], []
     outcome = 'Completion unconfirmed'
     last = validation_time = war_verified = None
+    nhl_empty_slate = False
+    soccer_fixture_counts = defaultdict(set)
     for line in content.splitlines():
         line = line.strip()
         timestamp = LOG_TIME.match(line)
@@ -228,6 +231,11 @@ def log_details(spec, report, now, tz):
             validation_time = last.replace(tzinfo=ZoneInfo(report['log_timezone']))
         if line.startswith('WAR VERIFIED | games='):
             war_verified = line.split('games=')[1].split()[0]
+        if line == 'No regular-season/playoff games today. Remaining Stages 00-04 skipped.':
+            nhl_empty_slate = True
+        fixture = re.fullmatch(r'ESPN FIXTURES \| (\d{4}_\d\d_\d\d) (\w+) \| saved=(\d+)', line)
+        if fixture:
+            soccer_fixture_counts[fixture[1], fixture[2]].add(int(fixture[3]))
         if 'All official TOI sources failed' in line:
             errors.append(line)
             continue
@@ -256,7 +264,9 @@ def log_details(spec, report, now, tz):
         timing = 'Time unknown [STALE]'
     return dict(name=name, link=link, timing=timing, outcome=outcome,
                 when=when, errors=errors, warnings=warnings,
-                validation_time=validation_time, war_verified=war_verified)
+                validation_time=validation_time, war_verified=war_verified,
+                nhl_empty_slate=nhl_empty_slate,
+                soccer_fixture_counts=soccer_fixture_counts)
 
 
 FETCH_ERRORS = (OSError, ValueError, KeyError, TypeError, HTTPException, csv.Error)
@@ -269,6 +279,108 @@ def source_file(repo, branch, path):
     if not data.get('content'):
         raise ValueError('Empty or unavailable file')
     return base64.b64decode(data['content']).decode('utf-8-sig')
+
+
+def prop_report_csv(settings, path, expected, required):
+    """Read a reported weekly artifact only when its path matches the expected source."""
+    if path != expected:
+        raise ValueError('Unexpected prop report artifact path')
+    text = read_results_file(settings['reports_repository'], settings['reports_branch'], path)
+    return list(result_csv(text, required))
+
+
+def prop_player_key(record):
+    name = unicodedata.normalize('NFKD', record['player_name'])
+    name = ''.join(ch for ch in name if not unicodedata.combining(ch))
+    return record['espn_player_id'] or re.sub(r'[^a-z0-9]+', '', name.lower())
+
+
+def prop_selection_day(settings, report, detail, day):
+    """Reconcile weekly unmatched counts before reporting just the requested date."""
+    data = report['details']
+    season, week = count_value(data['season']), count_value(data['week'])
+    categories = data['category_stats']
+    all_unmatched = []
+    for category, stats in categories.items():
+        if not re.fullmatch(r'[a-z0-9]+', category):
+            raise ValueError('Invalid prop selection category')
+        expected = count_value(stats['unmatched'])
+        if count_value(stats['matched']) + expected != count_value(stats['output_rows']):
+            raise ValueError('Prop selection report counts disagree')
+        if not expected:
+            continue
+        path = (f'docs/win/football/prop_engine/output/{season}/week_{week}_props/'
+                f'selections/{category}/week_{week}_props_select.csv')
+        records = prop_report_csv(settings, stats['output_file'], path, {
+            'game_date', 'game_id', 'player_name', 'espn_player_id',
+            'projection_match_status', 'projection_match_method'})
+        unmatched = [r for r in records if r['projection_match_status'] == 'unmatched']
+        if (len(records) != count_value(stats['output_rows']) or len(unmatched) != expected
+                or any(r['projection_match_status'] not in ('matched', 'unmatched') for r in records)):
+            raise ValueError('Prop selection CSV and reported counts disagree')
+        all_unmatched.extend(unmatched)
+    reasons = Counter(r['projection_match_method'] for r in all_unmatched)
+    players = {prop_player_key(r) for r in all_unmatched} - {''}
+    if (len(all_unmatched) != count_value(detail['unmatched_rows'])
+            or len(players) != count_value(detail['unique_unmatched_players'])
+            or reasons != Counter(detail['unmatched_failure_reasons'])):
+        raise ValueError('Weekly unmatched prop warning and CSVs disagree')
+    affected = [r for r in all_unmatched if result_date(r['game_date']) == day]
+    if not affected:
+        return None
+    reasons = Counter(r['projection_match_method'] for r in affected)
+    players = {prop_player_key(r) for r in affected} - {''}
+    labels = {'espn_id_not_in_player_crosswalk': 'missing ESPN ID mappings',
+              'gsis_player_id_not_in_projection_file': 'GSIS IDs missing from projections'}
+    msg = f'{day.isoformat()}: {len(affected)} unmatched prop rows across {len(players)} players.'
+    if reasons:
+        msg += ' ' + ', '.join(f'{n} {labels.get(k, k.replace("_", " "))}' for k, n in reasons.items()) + '.'
+    return msg
+
+
+def prop_organizer_day(settings, report, detail, day):
+    """Verify the actual stage-1 output rows rather than inferring them from selection failures."""
+    data = report['details']
+    season, week = count_value(data['season']), count_value(data['week'])
+    base = f'docs/win/football/prop_engine/prop_picks_final/{season}/stage_1/week_{week}'
+    columns = {'defense': 'prop_engine_tackles', 'kicking': 'prop_engine_kicking_points',
+               'passing': 'prop_engine_passing_yards', 'receiving': 'prop_engine_receiving_yards',
+               'rushing': 'prop_engine_rushing_yards'}
+    combo_columns = {'pass_rush_yds': 'prop_engine_pr', 'rec_rush_yds': 'prop_engine_rr'}
+    outputs = []
+    for category, stats in data['simple_outputs'].items():
+        outputs.append((stats, f'{base}/{category}/week_{week}_{category}.csv', columns[category]))
+    for category, stats in data['combo']['outputs'].items():
+        outputs.append((stats, f'{base}/combo/{category}/week_{week}_{category}.csv',
+                        combo_columns[category]))
+    total_projection = total_id = daily_projection = daily_id = 0
+    for stats, path, projection in outputs:
+        missing_projection = count_value(stats['missing_engine_projection'])
+        missing_id = count_value(stats['missing_engine_player_id'])
+        total_projection += missing_projection
+        total_id += missing_id
+        if not (missing_projection or missing_id):
+            continue
+        records = prop_report_csv(settings, stats['output_file'], path, {
+            'game_date', 'game_id', 'prop_engine_player_id', projection})
+        affected_projection = [r for r in records if not r[projection]]
+        affected_id = [r for r in records if not r['prop_engine_player_id']]
+        if (len(records) != count_value(stats['output_rows'])
+                or len(affected_projection) != missing_projection or len(affected_id) != missing_id):
+            raise ValueError('Stage-1 prop CSV and report counts disagree')
+        daily_projection += sum(result_date(r['game_date']) == day for r in affected_projection)
+        daily_id += sum(result_date(r['game_date']) == day for r in affected_id)
+    if (total_projection != count_value(detail['missing_engine_projection_rows'])
+            or total_id != count_value(detail.get('missing_engine_player_id_rows', 0))):
+        raise ValueError('Weekly stage-1 prop warning and CSVs disagree')
+    if not (daily_projection or daily_id):
+        return None
+    parts = []
+    if daily_projection:
+        parts.append(f'{daily_projection} stage 1 prop rows lacked projections')
+    if daily_id:
+        parts.append(f'{daily_id} stage 1 prop rows lacked player IDs')
+    return f'{day.isoformat()}: ' + '; '.join(parts) + '.'
 
 
 def stage_messages(doc, settings, row):
@@ -293,9 +405,23 @@ def stage_messages(doc, settings, row):
             messages = []
             odds = set()
             filtered = False
+            date_scoped = row['key'] == 'prop_engine' and bool(d['warnings'])
             for warning in d['warnings']:
                 msg = warning['message']
                 detail = warning.get('details') or {}
+                if row['key'] == 'prop_engine':
+                    if name == 'build_prop_selections' and 'unmatched_rows' in detail:
+                        msg = prop_selection_day(settings, d, detail, row['prop_day'])
+                    elif name == 'prop_organizer' and 'missing_engine_projection_rows' in detail:
+                        msg = prop_organizer_day(settings, d, detail, row['prop_day'])
+                    else:
+                        date_scoped = False
+                        msg += ' (Game-date scope unverified.)'
+                    if msg is None:
+                        filtered = True
+                        continue
+                    messages.append(msg.strip())
+                    continue
                 if 'Current weekly odds unavailable' in msg and detail.get('game_id'):
                     if 'missing_odds' in row:
                         filtered = True
@@ -313,15 +439,6 @@ def stage_messages(doc, settings, row):
                         filtered = True
                         continue
                     msg = f"{detail['count']} scheduled games had no usable ESPN odds."
-                elif name == 'build_prop_selections' and 'unmatched_rows' in detail:
-                    msg = f"{detail['unmatched_rows']} unmatched prop rows across {detail['unique_unmatched_players']} players."
-                    reasons = detail.get('unmatched_failure_reasons', {})
-                    labels = {'espn_id_not_in_player_crosswalk': 'missing ESPN ID mappings',
-                              'gsis_player_id_not_in_projection_file': 'GSIS IDs missing from projections'}
-                    if reasons:
-                        msg += ' ' + ', '.join(f'{n} {labels.get(k, k.replace("_", " "))}' for k, n in reasons.items()) + '.'
-                elif name == 'prop_organizer' and 'missing_engine_projection_rows' in detail:
-                    msg = f"{detail['missing_engine_projection_rows']} stage 1 prop rows lacked projections."
                 else:
                     msg += ' ' + ', '.join(f'{k}={v}' for k, v in detail.items() if isinstance(v, (int, float)))
                 messages.append(msg.strip())
@@ -330,8 +447,11 @@ def stage_messages(doc, settings, row):
             if not messages and not filtered:
                 raise ValueError('no warning details')
             results[name] = messages
-        except FETCH_ERRORS as exc:
-            results[name] = [f'{name}.py reported a warning. Details unavailable ({exc}).']
+            if date_scoped:
+                row.setdefault('prop_scoped_reports', set()).add(name)
+        except FETCH_ERRORS + (AttributeError, IndexError, OverflowError) as exc:
+            scope = ' Previous-day impact could not be verified.' if row['key'] == 'prop_engine' else ''
+            results[name] = [f'{name}.py reported a warning. Details unavailable ({exc}).{scope}']
     return results
 
 
@@ -529,6 +649,72 @@ def football_today(key, doc, settings, now, tz, row):
                 merged_games=len(games.keys() & merged.keys()), selected_bets=flags.count('1'))
 
 
+EMPTY_SLATE_OUTPUTS = {
+    'nhl': {'Predictions', 'Sportsbook', 'Games', 'Merge', 'Juice', 'EV Kelly',
+            'Secondary Signals', 'Select', 'Final Scores', 'Graded'},
+    'soccer': {'Games Master', 'Normalized Predictions', 'Normalized Sportsbook',
+               'Merge', 'Juice', 'Edges', 'Select', 'Locked Select'},
+}
+SOCCER_FIXTURE_LEAGUES = {'bundesliga', 'la_liga', 'epl', 'mls', 'serie_a', 'ligue_1'}
+
+
+def current_day_log(doc, row, log, now, tz):
+    """Verify the report and local log independently belong to the current New York date."""
+    today = now.astimezone(tz).date()
+    day = doc.get('report_date') or doc.get('game_date_new_york')
+    return bool(
+        str(day).replace('-', '_') == today.strftime('%Y_%m_%d')
+        and row['timestamp'] and row['timestamp'].astimezone(tz).date() == today
+        and not row['stale'] and log.get('when')
+        and log['when'].astimezone(tz).date() == today
+        and '[STALE]' not in log['timing']
+    )
+
+
+def confirmed_empty_slate(key, doc, row, log, now, tz):
+    """Zero reported counts alone are not sufficient evidence that no games were scheduled."""
+    if (key not in EMPTY_SLATE_OUTPUTS or row['color'] != 'good'
+            or not current_day_log(doc, row, log, now, tz)):
+        return False
+    counts = doc.get('counts') or {}
+    required = ('scheduled_games', 'prediction_games', 'sportsbook_games',
+                'merged_games', 'selected_bets')
+    if any(type(counts.get(name)) is not int or counts[name] != 0 for name in required):
+        return False
+    if key == 'nhl':
+        official_schedule = any(s.get('name') == 'Official Schedule'
+                                and s.get('exists') is True
+                                and s.get('matched_files') for s in stages_of(doc))
+        return bool(official_schedule and log.get('nhl_empty_slate')
+                    and log['outcome'] in ('SUCCESS', 'Health reported healthy', 'Health step completed'))
+    today = now.astimezone(tz).strftime('%Y_%m_%d')
+    fixture_counts = log.get('soccer_fixture_counts') or {}
+    return (log['outcome'] == 'SUCCESS'
+            and all(fixture_counts.get((today, league)) == {0}
+                    for league in SOCCER_FIXTURE_LEAGUES))
+
+
+def previous_prop_report_health(doc, row, expanded, sections):
+    """Do not display the weekly warning-report count as a previous-day count."""
+    health = doc.get('report_health')
+    if not isinstance(health, dict):
+        return
+    info = sections['Model health and validation']
+    info[:] = [v for v in info if not v.startswith('Report Health:')]
+    if 'failed_reports' not in health:
+        return
+    failed = health['failed_reports']
+    text = f'Report Health: Failed Reports: {failed}'
+    if row.get('prop_day'):
+        scoped = row.get('prop_scoped_reports', set())
+        if ('warning_reports' in health and len(expanded) == len(scoped) == health['warning_reports']):
+            affected = sum(bool(expanded[name]) for name in scoped)
+            text += f'; Warning Reports ({row["prop_day"].isoformat()}): {affected}'
+        elif health.get('warning_reports'):
+            text += '; Previous-day warning report count unverified'
+    info.append(text)
+
+
 def prepare(row, doc, settings, cfg, now, tz):
     report = cfg['report']
     inc = report['include']
@@ -537,6 +723,8 @@ def prepare(row, doc, settings, cfg, now, tz):
         doc.get('leagues', {}).pop(league, None)
     key = row['key']
     today = now.astimezone(tz).strftime('%Y_%m_%d')
+    if key == 'prop_engine' and inc.get('warnings'):
+        row['prop_day'] = now.astimezone(ZoneInfo('America/New_York')).date() - timedelta(days=1)
     daily = None
     scope_error = None
     if key in ('nfl', 'cfb') and doc:
@@ -572,12 +760,25 @@ def prepare(row, doc, settings, cfg, now, tz):
             elif (same and row['color'] == 'unknown' and row['health'] == 'healthy'
                   and log['outcome'] == 'SUCCESS' and not log['errors']):
                 row.update(status='Success (log)', color='good')
+            elif (key == 'basketball' and row['color'] == 'unknown'
+                  and row['health'] == 'healthy' and log['outcome'] == 'SUCCESS'
+                  and not log['errors'] and current_day_log(doc, row, log, now, tz)):
+                row.update(status='Success (local log)', color='good')
+                row['note'] = ('Today’s local run completed successfully. The separate health JSON '
+                               'is healthy, but its workflow completion is not linked to that local run.')
             if not same and log['outcome'] in ('FAILED', 'FAILURE', 'ERROR'):
                 row['note'] = 'The failed log could not be matched to this health report.'
             if inc.get('log_errors'):
                 sections['Log errors'] = log['errors']
             if inc.get('log_warnings'):
                 sections['Log warnings'] = group_logs(log, settings, sections, now.astimezone(tz).date(), inc)
+            if inc.get('missing_outputs') and confirmed_empty_slate(key, doc, row, log, now, tz):
+                expected = EMPTY_SLATE_OUTPUTS[key]
+                sections['Missing output files'] = [
+                    item for item in sections['Missing output files']
+                    if not (item.split(':', 1)[0] in expected and ': STATUS: NO OUTPUT;' in item)
+                ]
+                row['note'] = 'No scheduled games today. Daily game-dependent outputs are not expected.'
         except FETCH_ERRORS as exc:
             sections['Log unavailable'] = [str(exc)]
     if inc.get('missing_outputs') and inc.get('check_nhl_finals') and settings.get('status_csv') and row['timestamp']:
@@ -591,8 +792,11 @@ def prepare(row, doc, settings, cfg, now, tz):
         except FETCH_ERRORS:
             row['note'] = 'Could not verify game status. Missing outputs remain flagged.'
     expanded = {}
-    if inc.get('warnings') and inc.get('expand_stage_warnings') and settings.get('reports_repository'):
+    if (inc.get('warnings') and (inc.get('expand_stage_warnings') or key == 'prop_engine')
+            and settings.get('reports_repository')):
         expanded = stage_messages(doc, settings, row)
+    if key == 'prop_engine' and inc.get('model_health'):
+        previous_prop_report_health(doc, row, expanded, sections)
     if row.get('other_qbs'):
         sections['Other teams'] = [f"{row['other_qbs']} QB depth gaps, none on today's teams."]
     if key == 'nfl' and 'missing_odds' in row:
@@ -1139,3 +1343,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
