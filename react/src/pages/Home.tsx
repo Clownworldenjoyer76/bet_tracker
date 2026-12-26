@@ -10,6 +10,8 @@ import {
   type NormalizedRow,
 } from "../lib/betHistoryDailyData";
 import "./home-page.css";
+import GlowCellGrid from "../components/ui/GlowCellGrid";
+import AnimatedNumber from "../components/ui/AnimatedNumber";
 
 // Icons, colors, order, animations and disabled destinations match _home_left.html.
 const leagues = [
@@ -140,6 +142,8 @@ function HomeHistory() {
     const rate = wins + losses ? wins / (wins + losses) : null;
     return {
       bets: bets.toLocaleString(),
+      betCount: bets,
+      winRate: rate,
       record: `${wins}-${losses}-${pushes}`,
       rate: rate === null ? "N/A" : (rate * 100).toFixed(1) + "%",
       color: rate === null ? "" : winRateClass(rate),
@@ -194,9 +198,9 @@ function HomeHistory() {
         {sevenStats && <div className="hist-summary">
           <div className="hs-head"><span className="hs-title">Last {sevenDays.length} days</span><span className="hs-range">{sevenStats.range}</span></div>
           <div className="hs-stats">
-            <div><div className="day-stat-label">Total Bets</div><div className="day-stat-value">{sevenStats.bets}</div></div>
+            <div><div className="day-stat-label">Total Bets</div><div className="day-stat-value"><AnimatedNumber value={sevenStats.betCount} format={value => Math.round(value).toLocaleString()} /></div></div>
             <div><div className="day-stat-label">W-L-P Record</div><div className={`day-stat-value ${sevenStats.color}`}>{sevenStats.record}</div></div>
-            <div><div className="day-stat-label">Win Rate</div><div className={`day-stat-value ${sevenStats.color}`}>{sevenStats.rate}</div></div>
+            <div><div className="day-stat-label">Win Rate</div><div className={`day-stat-value ${sevenStats.color}`}>{sevenStats.winRate === null ? sevenStats.rate : <AnimatedNumber value={sevenStats.winRate * 100} format={value => value.toFixed(1) + "%"} />}</div></div>
           </div>
         </div>}
         <div className="history-grid" id="history-grid">
@@ -243,7 +247,8 @@ export default function Home() {
         <div className="smh-home-left">
           {/* The original Announcements, Membership and Advertisement sections were conditional on Django-rendered content.
               No React data contract for those values was present in the supplied sources; no empty boxes are inserted. */}
-          <section className="hl-panel" id="hl-leagues" aria-label="Leagues">
+          <section className="hl-panel smhui-glow-host" id="hl-leagues" aria-label="Leagues">
+            <GlowCellGrid backgroundColor="transparent" lineColor="rgba(127,127,127,0.08)" glowColor="#00ff84" cellSize={42} glow={0.22} glowBlur={3} reach={1.6} fade={240} />
             <div className="hl-head"><div className="hl-title">Leagues</div><div className="hl-note">League pages coming soon</div></div>
             <nav className="hl-tiles" aria-label="Sports leagues">
               {leagues.map((league, index) => {

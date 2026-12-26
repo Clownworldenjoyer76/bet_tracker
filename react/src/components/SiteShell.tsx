@@ -1,6 +1,7 @@
 import { useEffect, type MouseEvent, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import Footer from "./Footer";
+import SiteCommandPalette from "./ui/SiteCommandPalette";
 
 declare global {
   interface Window {
@@ -140,6 +141,8 @@ export default function SiteShell({ children }: SiteShellProps) {
       <div className="smh-react-chrome">
         <div id="nav-placeholder" />
       </div>
+
+      <SiteCommandPalette routes={REACT_ROUTES} />
 
       <div className="smh-react-page" role="main">
         {children}

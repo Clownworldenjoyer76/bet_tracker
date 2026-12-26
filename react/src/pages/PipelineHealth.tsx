@@ -32,6 +32,8 @@
 import { useEffect, useState } from "react";
 import { fetchLiveJson, loadSnapshot } from "../lib/liveData";
 import "../styles/pages/pipeline_health.css";
+import CoverageGauge from "../components/ui/CoverageGauge";
+import StageOverview from "../components/ui/StageOverview";
 
 const MID = String.fromCharCode(0xb7);
 const EMDASH = String.fromCharCode(0x2014);
@@ -223,6 +225,12 @@ function LeagueCard({ leagueKey, leagueValue, data }: { leagueKey: string; leagu
             </div>
           ))}
         </div>
+        <div className="smhui-coverage" aria-label="Reported game counts relative to scheduled games">
+          <CoverageGauge label="Predictions" actual={c.prediction_games} expected={c.scheduled_games} />
+          <CoverageGauge label="Sportsbook" actual={c.sportsbook_games} expected={c.scheduled_games} />
+          <CoverageGauge label="Merged" actual={c.merged_games} expected={c.scheduled_games} />
+        </div>
+        <div className="smhui-note">Count ratios, not matched-game coverage. N/A means no valid denominator or count.</div>
         <div className="league-note">{note}</div>
       </div>
     </section>
@@ -269,6 +277,18 @@ function Stages({ data }: { data: Loose }) {
   return (
     <>
       <div className="section-title">Pipeline Stages</div>
+      <details className="smhui-stage-details">
+        <summary>Visual stage overview (reported source order)</summary>
+        <StageOverview stages={stages.map((raw) => {
+          const stage = obj(raw);
+          const cls = parseStageClass(stage.status);
+          return {
+            title: text(stage.name || stageName(text(stage.path).replace(/\\/g, "/"))),
+            status: text(stage.status || "Unknown"),
+            tone: cls === "stage-bad" ? "bad" : cls === "stage-warn" ? "warn" : cls === "stage-ok" ? "ok" : "neutral",
+          };
+        })} />
+      </details>
       <div className="table-wrap">
         <table>
           <thead>

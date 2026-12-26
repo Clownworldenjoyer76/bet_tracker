@@ -30,6 +30,7 @@
 import { useEffect, useMemo, useState } from "react";
 import "../styles/pages/index.css";
 import "./history-react-fix.css";
+import HistoryTrend, { HistoryDateFilter, allHistory, filterHistoryRange, type HistoryRange } from "../components/ui/HistoryTrend";
 import {
   buildDayCards,
   formatDateLong,
@@ -46,6 +47,7 @@ export default function BetHistoryDaily({ onDateSelect }: { onDateSelect?: (day:
   const [graded, setGraded] = useState<NormalizedRow[] | null>(null);
   const [statusText, setStatusText] = useState("Loading completed bet history...");
   const [statusState, setStatusState] = useState("");
+  const [range, setRange] = useState<HistoryRange>(allHistory);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -81,8 +83,9 @@ export default function BetHistoryDaily({ onDateSelect }: { onDateSelect?: (day:
     return () => controller.abort();
   }, []);
 
-  const summary = useMemo(() => (graded ? summarize(graded) : null), [graded]);
-  const dayCards = useMemo(() => (graded ? buildDayCards(graded) : null), [graded]);
+  const visible = useMemo(() => graded ? filterHistoryRange(graded, range) : null, [graded, range]);
+  const summary = useMemo(() => (visible ? summarize(visible) : null), [visible]);
+  const dayCards = useMemo(() => (visible ? buildDayCards(visible) : null), [visible]);
 
   const selectDay = (day: string) => {
     if (!onDateSelect || !graded) return;
@@ -92,6 +95,7 @@ export default function BetHistoryDaily({ onDateSelect }: { onDateSelect?: (day:
   return (
     <div className="history-react-page">
       <main className="main">
+        {graded !== null && <HistoryDateFilter range={range} onChange={setRange} />}
         <section className="summary-strip" aria-label="Overall completed bet performance">
           <div className="summary-item">
             <div className={valClass("summary-val", "")} id="summary-completed">
@@ -129,10 +133,11 @@ export default function BetHistoryDaily({ onDateSelect }: { onDateSelect?: (day:
           </div>
         </section>
 
+        {visible !== null && <HistoryTrend rows={visible} />}
         <section className="section">
           <div className="section-header">
             <div className="section-title">Completed Bet History</div>
-            <div className="section-note">Last 30 completed dates, all sports, all markets</div>
+            <div className="section-note">{range.from || range.to ? "Up to 30 completed dates in selected range, all sports, all markets" : "Last 30 completed dates, all sports, all markets"}</div>
           </div>
 
           <div className="status-line">

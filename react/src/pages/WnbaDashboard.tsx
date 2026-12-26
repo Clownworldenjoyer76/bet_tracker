@@ -1,3 +1,5 @@
+import DashboardMetric from "../components/ui/DashboardMetric";
+import SportsDateTrend from "../components/ui/SportsDateTrend";
 import { useMemo, useState } from "react";
 
 import "../styles/generated/basketball-dashboard.css";
@@ -214,7 +216,7 @@ function Kpis({ data }: { data: unknown }) {
           <div
             className={`kpi-value ${valueClass(value)}`}
           >
-            {formatValue(value)}
+            <DashboardMetric value={value} display={formatValue(value)} format={formatValue} rate={key === "win_pct"} />
           </div>
         </div>
       ))}
@@ -272,6 +274,7 @@ function FeedContent({ feed }: { feed: Feed }) {
   return (
     <>
       <Kpis data={feed.grand_total} />
+      {isRecord(feed.overview) && <SportsDateTrend rows={feed.overview.by_date} dateKey="bucket" rateKey="win_pct" countKey="bets" />}
 
       <div id="report-tabs">
         <div className="tabs">

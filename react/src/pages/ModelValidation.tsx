@@ -1,3 +1,4 @@
+import CalibrationPlot, { type CalibrationPoint } from "../components/ui/CalibrationPlot";
 /*
   ModelValidation - native React port of legacy pages/model_validation.html + assets/js/pages/model_validation.2.js +
   assets/js/model-validation/{config,sources,csv,normalize,app}.js + assets/js/shared/{kelly-league-availability,league_nav}.js.
@@ -698,6 +699,7 @@ function Results({ rows, activeLeague }: { rows: NormRow[]; activeLeague: string
     [0.75, 1.000001, "> 75%"],
   ];
 
+  const calibrationPoints: CalibrationPoint[] = [];
   const calRows = buckets.map((bucket) => {
     const bucketRows = probabilityRows.filter(
       (row) => (row.model_prob as number) >= bucket[0] && (row.model_prob as number) < bucket[1]
@@ -707,6 +709,7 @@ function Results({ rows, activeLeague }: { rows: NormRow[]; activeLeague: string
     const bucketWins = bucketRows.filter((row) => row.win === true).length;
     const predAvg = bucketRows.reduce((sum, row) => sum + (row.model_prob as number), 0) / bucketRows.length;
     const actual = bucketWins / bucketRows.length;
+    calibrationPoints.push({ label: bucket[2], predicted: predAvg, actual, count: bucketRows.length });
     const diff = actual - predAvg;
     const diffStr = (diff >= 0 ? "+" : "") + (diff * 100).toFixed(1) + "%";
     const diffCls = diff > 0.05 ? "val-green" : diff < -0.05 ? "val-red" : "";
@@ -798,6 +801,7 @@ function Results({ rows, activeLeague }: { rows: NormRow[]; activeLeague: string
         <div className="section-title">
           {"Model Calibration " + MID + " Predicted Probability vs Actual Win Rate"}
         </div>
+        <CalibrationPlot points={calibrationPoints} />
         {calRows}
       </div>
 

@@ -1,0 +1,40 @@
+/* Local MotionUIKit adaptations; deliberately scoped, no Tailwind reset. */
+.smhui-coverage { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin-top:12px; }
+.smhui-gauge { min-width:0; text-align:center; padding:6px 3px; border:1px solid var(--border-soft); color:var(--text-muted); }
+.smhui-gauge--ok { color:var(--accent-green); }
+.smhui-gauge--review { color:var(--accent-yellow); }
+.smhui-gauge svg { display:block; width:100%; height:auto; max-width:140px; margin:5px auto 0; }
+.smhui-gauge-label,.smhui-gauge small { display:block; color:var(--text-muted); font-size:10px; overflow-wrap:anywhere; }
+.smhui-gauge strong { display:block; font-size:16px; font-variant-numeric:tabular-nums; }
+.smhui-gauge-tick { opacity:.22; }
+.smhui-gauge-tick.is-lit { opacity:1; animation:smhui-tick-in 220ms ease-out var(--smhui-delay,0ms) both; }
+@keyframes smhui-tick-in { from {opacity:.22} to {opacity:1} }
+.smhui-note { font-size:10px; color:var(--text-muted); margin:6px 0; line-height:1.5; }
+.smhui-stage-details { margin-bottom:10px; border:1px solid var(--border-soft); padding:9px; background:var(--bg-card); }
+.smhui-stage-details > summary { cursor:pointer; color:var(--text-main); font-size:12px; }
+.smhui-stages { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:8px; padding:0; margin:10px 0 0; list-style:none; }
+.smhui-stage { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:8px; padding:9px; border:1px solid var(--border-soft); border-inline-start:3px solid var(--text-muted); color:var(--text-main); }
+.smhui-stage--ok { border-inline-start-color:var(--accent-green); }
+.smhui-stage--warn { border-inline-start-color:var(--accent-yellow); }
+.smhui-stage--bad { border-inline-start-color:var(--accent-red); }
+.smhui-stage-index { color:var(--text-muted); font-size:11px; font-variant-numeric:tabular-nums; }
+.smhui-stage strong,.smhui-stage small { display:block; overflow-wrap:anywhere; }
+.smhui-stage strong { font-size:12px; }
+.smhui-stage small { font-size:10px; color:var(--text-muted); margin-top:3px; }
+.smhui-calibration { border:1px solid var(--border-soft); background:var(--bg-card); padding:12px; margin:10px 0; color:var(--text-main); }
+.smhui-calibration svg { width:100%; max-width:540px; display:block; height:auto; margin:auto; }
+.smhui-calibration svg text { font-size:11px; fill:var(--text-muted); }
+.smhui-cal-grid { stroke:var(--border-soft); stroke-width:1; }
+.smhui-cal-perfect { stroke:var(--text-muted); stroke-width:1.5; stroke-dasharray:5 5; }
+.smhui-cal-point { fill:var(--accent-blue); stroke:var(--bg-card); stroke-width:1.5; }
+.smhui-cal-buttons { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+.smhui-cal-buttons button { border:1px solid var(--border-soft); padding:6px 10px; color:var(--text-main); background:transparent; cursor:pointer; }
+.smhui-cal-buttons button[aria-pressed="true"] { color:var(--accent-blue); border-color:var(--accent-blue); }
+.smhui-cal-result { font-size:12px; margin:8px 0 0; overflow-wrap:anywhere; }
+.smhui-stage-details > summary:focus-visible,.smhui-cal-buttons button:focus-visible { outline:2px solid var(--accent-blue); outline-offset:2px; }
+.smhui-glow-host { position:relative; isolation:isolate; }
+.smhui-glow-grid { pointer-events:none; position:absolute; inset:0; overflow:hidden; z-index:-1; }
+.smhui-glow-layer { position:absolute; inset:0; }
+.smhui-glow-spot { opacity:0; }
+.smhui-glow-canvas { display:block; width:100%; height:100%; }
+@media (prefers-reduced-motion:reduce) { .smhui-gauge-tick.is-lit { animation:none; } .smhui-glow-canvas,.smhui-glow-spot { display:none; } }

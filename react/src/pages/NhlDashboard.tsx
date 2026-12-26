@@ -1,3 +1,4 @@
+import DashboardMetric from "../components/ui/DashboardMetric";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import "../styles/matstheme.css";
@@ -1010,7 +1011,7 @@ function NhlDashboardView() {
               Total Bets
             </div>
             <div className="stat-value accent">
-              {overall.bets}
+              <DashboardMetric value={overall.bets} display={String(overall.bets)} format={n => String(Math.round(n))} />
             </div>
           </div>
 
@@ -1019,7 +1020,7 @@ function NhlDashboardView() {
               Win Rate
             </div>
             <div className="stat-value green">
-              {pct(overall.win_rate)}
+              <DashboardMetric value={overall.win_rate} display={pct(overall.win_rate)} format={pct} rate />
             </div>
           </div>
 
@@ -1028,7 +1029,7 @@ function NhlDashboardView() {
               ROI
             </div>
             <div className="stat-value gold">
-              {pct(overall.roi)}
+              <DashboardMetric value={overall.roi} display={pct(overall.roi)} format={pct} />
             </div>
           </div>
 
@@ -1043,8 +1044,7 @@ function NhlDashboardView() {
                   : "red"
               }`}
             >
-              {overall.units >= 0 ? "+" : ""}
-              {overall.units.toFixed(2)}
+              <DashboardMetric value={overall.units} display={`${overall.units >= 0 ? "+" : ""}${overall.units.toFixed(2)}`} format={n => `${n >= 0 ? "+" : ""}${n.toFixed(2)}`} />
             </div>
           </div>
 
@@ -1053,7 +1053,7 @@ function NhlDashboardView() {
               Wins
             </div>
             <div className="stat-value green">
-              {overall.wins}
+              <DashboardMetric value={overall.wins} display={String(overall.wins)} format={n => String(Math.round(n))} />
             </div>
           </div>
 
@@ -1062,7 +1062,7 @@ function NhlDashboardView() {
               Losses
             </div>
             <div className="stat-value red">
-              {overall.losses}
+              <DashboardMetric value={overall.losses} display={String(overall.losses)} format={n => String(Math.round(n))} />
             </div>
           </div>
 
@@ -1071,7 +1071,7 @@ function NhlDashboardView() {
               Avg Edge
             </div>
             <div className="stat-value accent">
-              {edgePct(overall.avg_edge)}
+              <DashboardMetric value={overall.avg_edge} display={edgePct(overall.avg_edge)} format={edgePct} />
             </div>
           </div>
 
@@ -1080,7 +1080,7 @@ function NhlDashboardView() {
               Avg Odds
             </div>
             <div className="stat-value">
-              {american(overall.avg_odds)}
+              <DashboardMetric value={overall.avg_odds} display={american(overall.avg_odds)} format={american} />
             </div>
           </div>
         </div>

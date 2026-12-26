@@ -1,3 +1,4 @@
+import DashboardMetric from "../components/ui/DashboardMetric";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import "../styles/matstheme.css";
@@ -1004,59 +1005,59 @@ function CfbDashboardView() {
         <div className="stat-grid">
           <div className="stat-card accent">
             <div className="stat-label">Total Bets</div>
-            <div className="stat-value accent">{intText(totalBets)}</div>
+            <div className="stat-value accent"><DashboardMetric value={totalBets} display={intText(totalBets)} format={n => intText(Math.round(n))} /></div>
           </div>
 
           <div className="stat-card green">
             <div className="stat-label">Win Rate</div>
-            <div className="stat-value green">{pct(winRate)}</div>
+            <div className="stat-value green"><DashboardMetric value={winRate} display={pct(winRate)} format={pct} rate /></div>
           </div>
 
           <div className="stat-card gold">
             <div className="stat-label">ROI</div>
-            <div className="stat-value gold">{pct(roi)}</div>
+            <div className="stat-value gold"><DashboardMetric value={roi} display={pct(roi)} format={pct} /></div>
           </div>
 
           <div className="stat-card green">
             <div className="stat-label">Units</div>
             <div className={`stat-value ${units >= 0 ? "green" : "red"}`}>
-              {signed(units)}
+              <DashboardMetric value={units} display={signed(units)} format={signed} />
             </div>
           </div>
 
           <div className="stat-card">
             <div className="stat-label">Wins</div>
-            <div className="stat-value green">{intText(wins)}</div>
+            <div className="stat-value green"><DashboardMetric value={wins} display={intText(wins)} format={n => intText(Math.round(n))} /></div>
           </div>
 
           <div className="stat-card">
             <div className="stat-label">Losses</div>
-            <div className="stat-value red">{intText(losses)}</div>
+            <div className="stat-value red"><DashboardMetric value={losses} display={intText(losses)} format={n => intText(Math.round(n))} /></div>
           </div>
 
           <div className="stat-card">
             <div className="stat-label">Pushes</div>
-            <div className="stat-value">{intText(pushes)}</div>
+            <div className="stat-value"><DashboardMetric value={pushes} display={intText(pushes)} format={n => intText(Math.round(n))} /></div>
           </div>
 
           <div className="stat-card">
             <div className="stat-label">Pending</div>
-            <div className="stat-value">{intText(pending)}</div>
+            <div className="stat-value"><DashboardMetric value={pending} display={intText(pending)} format={n => intText(Math.round(n))} /></div>
           </div>
 
           <div className="stat-card">
             <div className="stat-label">Avg EV</div>
-            <div className="stat-value accent">{pct2(avgEv)}</div>
+            <div className="stat-value accent"><DashboardMetric value={avgEv} display={pct2(avgEv)} format={pct2} /></div>
           </div>
 
           <div className="stat-card">
             <div className="stat-label">Avg Odds</div>
-            <div className="stat-value">{american(avgOdds)}</div>
+            <div className="stat-value"><DashboardMetric value={avgOdds} display={american(avgOdds)} format={american} /></div>
           </div>
 
           <div className="stat-card">
             <div className="stat-label">Avg Model</div>
-            <div className="stat-value">{pct(avgModel)}</div>
+            <div className="stat-value"><DashboardMetric value={avgModel} display={pct(avgModel)} format={pct} /></div>
           </div>
         </div>
 

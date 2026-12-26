@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import "../styles/bet_history.css";
 import "./history-react-fix.css";
+import HistoryTrend, { HistoryDateFilter, allHistory, filterHistoryRange, type HistoryRange } from "../components/ui/HistoryTrend";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -1505,6 +1506,8 @@ function HistoryMain(props: {
         ))}
       </div>
 
+      <HistoryTrend rows={graded} />
+
       <div className="section">
         <div className="section-title">Performance by League</div>
         <div className="breakdown-grid">
@@ -1578,6 +1581,7 @@ export default function BetHistory() {
   const [activeResult, setActiveResult] = useState("all");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("newest");
+  const [range, setRange] = useState<HistoryRange>(allHistory);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -1784,7 +1788,7 @@ export default function BetHistory() {
     return true;
   });
 
-  const graded = filtered.filter(isGraded);
+  const graded = filterHistoryRange(filtered.filter(isGraded), range);
 
   return (
     <div className={"history-react-page" + (openGroup ? " history-dropdown-open" : "")}>
@@ -1854,6 +1858,7 @@ export default function BetHistory() {
         </div>
 
         <div className="main" id="history-main">
+          {mainVisible && <HistoryDateFilter range={range} onChange={setRange} />}
           {mainVisible ? (
             <HistoryMain
               graded={graded}

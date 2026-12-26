@@ -1,3 +1,5 @@
+import DashboardMetric from "../components/ui/DashboardMetric";
+import SportsDateTrend from "../components/ui/SportsDateTrend";
 import { useEffect, useMemo, useState } from "react";
 import { DashboardDataStatus, SavedDataNotice, useDashboardData } from "../lib/liveData";
 
@@ -301,7 +303,7 @@ function Kpi({
           format === "signed" ? signedClass(value) : ""
         }`}
       >
-        {display}
+        <DashboardMetric value={value} display={display} format={n => format === "pct" ? fmtPct(n) : format === "int" ? fmtInt(n) : format === "num" ? fmtNum(n) : `${n >= 0 ? "+" : ""}${n.toFixed(2)}`} rate={label === "Win %"} />
       </div>
     </div>
   );
@@ -499,6 +501,7 @@ function FeedSection({
       </div>
 
       <h2>Overview</h2>
+      <SportsDateTrend rows={overview.by_date} dateKey="variable" rateKey="Win_Pct" countKey="Total" />
 
       <div className="overview-area">
         <div className="tabs">

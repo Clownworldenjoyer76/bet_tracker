@@ -1,3 +1,4 @@
+import DashboardMetric from "../components/ui/DashboardMetric";
 import { useMemo, useState } from "react";
 import "../styles/soccer-dashboard.css";
 import { DashboardDataStatus, SavedDataNotice, useDashboardData } from "../lib/liveData";
@@ -223,19 +224,19 @@ function Kpis({ data }: { data: LeagueData }) {
   const h = data.headline ?? {};
 
   const items = [
-    ["Bets", fmtInt(h.total)],
-    ["Wins", fmtInt(h.wins)],
-    ["Losses", fmtInt(h.losses)],
-    ["Pushes", fmtInt(h.pushes)],
-    ["Win %", fmtPct(h.win_pct)],
+    { label: "Bets", value: h.total, format: fmtInt },
+    { label: "Wins", value: h.wins, format: fmtInt },
+    { label: "Losses", value: h.losses, format: fmtInt },
+    { label: "Pushes", value: h.pushes, format: fmtInt },
+    { label: "Win %", value: h.win_pct, format: fmtPct },
   ];
 
   return (
     <div className="kpis">
-      {items.map(([label, value]) => (
+      {items.map(({ label, value, format }) => (
         <div className="kpi" key={label}>
           <div className="label">{label}</div>
-          <div className="value">{value || "N/A"}</div>
+          <div className="value"><DashboardMetric value={value} display={format(value) || "N/A"} format={format} rate={label === "Win %"} /></div>
         </div>
       ))}
     </div>

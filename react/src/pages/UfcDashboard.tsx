@@ -1,3 +1,5 @@
+import DashboardMetric from "../components/ui/DashboardMetric";
+import SportsDateTrend from "../components/ui/SportsDateTrend";
 import { useEffect, useMemo, useState } from "react";
 
 import "../styles/generated/ufc-dashboard.css";
@@ -284,7 +286,7 @@ function Kpi({
         {label}
       </div>
       <div className="kpi-value">
-        {display}
+        <DashboardMetric value={value} display={display} format={n => format === "pct" ? fmtPct(n) : format === "int" ? fmtInt(n) : fmtNum(n)} rate={label === "Win %" || label === "Win Rate"} />
       </div>
     </div>
   );
@@ -355,6 +357,7 @@ function UfcDashboardView() {
         />
       </section>
 
+      <SportsDateTrend rows={ufcData.reports.date?.rows} dateKey="bucket" rateKey="win_pct" countKey="bets" />
       <div id="report-tabs">
         <div className="tabs">
           {TABS.map((tab) => (
