@@ -19,6 +19,7 @@
 */
 import { useEffect, useMemo, useRef, useState } from "react";
 import "../lib/shared/config.js";
+import { ScheduleCalendar, HourlyGames, gameHour } from "../components/ui/ScheduleWidgets";
 import "../styles/matstheme.css";
 import "../styles/games_today.css";
 import "../styles/site-polish.css";
@@ -257,6 +258,9 @@ export default function GamesToday() {
   const [results, setResults] = useState<LeagueResult[] | null>(null);
   const [renderedDate, setRenderedDate] = useState<string>("");
   const [activeLeague, setActiveLeague] = useState<string>("all");
+  const [hour, setHour] = useState<number | null>(null);
+  const changeDate = (next: string) => { setHour(null); setDate(next); };
+  const changeLeague = (next: string) => { setHour(null); setActiveLeague(next); };
   const [selectedGame, setSelectedGame] = useState<Game | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<boolean>(false);
@@ -310,6 +314,7 @@ export default function GamesToday() {
   else if (results) statusText = `${totalGames} game${totalGames === 1 ? "" : "s"} ${MID} ${renderedDate}`;
 
   const showGames = !loading && !error && !missingConfig && results !== null;
+  const leagueGames = (results || []).filter(result => activeLeague === "all" || result.league === activeLeague).flatMap(result => result.games || []);
 
   return (
     <>
@@ -331,7 +336,8 @@ export default function GamesToday() {
           <label className="gt-date-label" htmlFor="gt-date">
             Date
           </label>
-          <input id="gt-date" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+          <input id="gt-date" type="date" value={date} onChange={(event) => changeDate(event.target.value)} />
+          <ScheduleCalendar value={date} onChange={changeDate} label="Choose games date" />
         </div>
 
         <div id="gt-filters">
@@ -341,7 +347,7 @@ export default function GamesToday() {
                 type="button"
                 className={"filter-pill" + (activeLeague === "all" ? " active" : "")}
                 data-league="all"
-                onClick={() => setActiveLeague("all")}
+                onClick={() => changeLeague("all")}
               >
                 All
               </button>
@@ -352,7 +358,7 @@ export default function GamesToday() {
                   className={"filter-pill" + (activeLeague === result.league ? " active" : "")}
                   data-league={result.league}
                   key={result.league}
-                  onClick={() => setActiveLeague(result.league)}
+                  onClick={() => changeLeague(result.league)}
                 >
                   {result.displayName}
                 </button>
@@ -362,6 +368,7 @@ export default function GamesToday() {
         </div>
       </div>
 
+      {showGames && leagueGames.length > 0 && <HourlyGames games={leagueGames} selected={hour} onSelect={setHour} />}
       <div id="gt-games">
         {error ? <div className="gt-empty-state">ERROR LOADING GAMES</div> : null}
 
@@ -380,10 +387,10 @@ export default function GamesToday() {
                 <div className="gt-league-header">{result.displayName}</div>
 
                 <div className="gt-league-games">
-                  {!result.games || result.games.length === 0 ? (
-                    <div className="gt-col-state empty">No games</div>
+                  {!result.games || !result.games.some(game => hour === null || gameHour(game) === hour) ? (
+                    <div className="gt-col-state empty">{hour === null ? "No games" : "No games for this hour"}</div>
                   ) : (
-                    result.games.map((game, i) => (
+                    result.games.filter(game => hour === null || gameHour(game) === hour).map((game, i) => (
                       <GameCard
                         key={`${game.league}-${i}`}
                         game={game}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import "../lib/shared/config.js";
+import { LiveRefreshPill } from "../components/ui/ScheduleWidgets";
 import "../styles/pages/live_scores.css";
 
 type League = {
@@ -431,9 +432,7 @@ export default function LiveScores() {
           </div>
         </div>
 
-        <div className="refresh-badge">
-          {updated ? `UPDATED ${updated}` : "—"}
-        </div>
+        <LiveRefreshPill loading={loading} failed={failed} updated={updated} live={Object.values(games).flat().filter(isLive).length} enabled={leagues.filter(league => !league.placeholder).length} />
       </div>
 
       <div className="controls" id="league-controls">

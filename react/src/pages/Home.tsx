@@ -12,6 +12,7 @@ import {
 import "./home-page.css";
 import GlowCellGrid from "../components/ui/GlowCellGrid";
 import AnimatedNumber from "../components/ui/AnimatedNumber";
+import { UpcomingGameDeck } from "../components/ui/ScheduleWidgets";
 
 // Icons, colors, order, animations and disabled destinations match _home_left.html.
 const leagues = [
@@ -79,6 +80,7 @@ function GamesList() {
   return (
     <section className="hl-panel" id="hl-today" aria-label="Games today">
       <div className="hl-head"><div className="hl-title" id="hl-games-date">{heading}</div></div>
+      {!failed && games && games.length > 0 && <UpcomingGameDeck games={games} date={today} tz={tz} />}
       <div className="hl-games" id="hl-games">
         {failed ? <div className="hl-state">Could not load games</div> : games === null ? <div className="hl-state loading">Loading games</div> : games.length === 0 ? <div className="hl-state">No games today</div> : games.map((game, index) => {
           const c = game.card || {};

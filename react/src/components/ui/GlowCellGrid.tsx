@@ -3,6 +3,7 @@
 
 // React Imports
 import { useEffect, useRef, useState } from 'react'
+import useAnimationActive from './useAnimationActive'
 import type { ComponentProps } from 'react'
 
 import './ui-review.css'
@@ -145,6 +146,7 @@ function GlowCellGridBase({
 }: GlowCellGridProps) {
   // Refs
   const rootRef = useRef<HTMLDivElement>(null)
+  const active = useAnimationActive(rootRef)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const spotRef = useRef<HTMLDivElement>(null)
   const settingsRef = useRef<SettingsType | null>(null)
@@ -226,7 +228,7 @@ function GlowCellGridBase({
     const host = root?.parentElement
     const ctx = canvas?.getContext('2d')
 
-    if (!interactive || !root || !canvas || !host || !ctx) return
+    if (!interactive || !active || !root || !canvas || !host || !ctx) return
 
     const cells = new Map<number, CellType>()
 
@@ -461,8 +463,9 @@ function GlowCellGridBase({
       host.removeEventListener('pointerleave', handlePointerLeave)
       cancelAnimationFrame(raf)
       ctx.clearRect(0, 0, width, height)
+      if (spotRef.current) spotRef.current.style.opacity = "0"
     }
-  }, [interactive])
+  }, [interactive, active])
 
   return (
     <div

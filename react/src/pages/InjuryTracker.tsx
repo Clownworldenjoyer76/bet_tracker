@@ -28,6 +28,7 @@
 */
 import { useEffect, useMemo, useState } from "react";
 import "../lib/shared/config.js";
+import { InjuryRing, type InjuryCounts } from "../components/ui/ScheduleWidgets";
 import "../styles/pages/injury_tracker.css";
 import {
   DASH,
@@ -200,6 +201,18 @@ export default function InjuryTracker() {
     [data, activeFilterType, activeFilterValue, statusMode, searchQuery]
   );
 
+  const injuryCounts = useMemo(() => {
+    const counts: InjuryCounts = { out: 0, questionable: 0, dtd: 0, other: 0 };
+    if (!data) return counts;
+    for (const row of filteredBrowserRows(data.allInjuries, activeFilterType, activeFilterValue, "all", searchQuery)) {
+      const cls = statusClass(row.status);
+      if (cls === "s-out") counts.out++;
+      else if (cls === "s-questionable" || cls === "s-doubtful") counts.questionable++;
+      else if (cls === "s-day-to-day") counts.dtd++;
+      else counts.other++;
+    }
+    return counts;
+  }, [data, activeFilterType, activeFilterValue, searchQuery]);
   const shown = rows.slice(0, visibleLimit);
 
   const applyLeagueFilter = (type: FilterType, value: string) => {
@@ -427,6 +440,7 @@ export default function InjuryTracker() {
           The full feed remains available without dumping every injury record onto the page at once.
         </div>
 
+        {data && <InjuryRing counts={injuryCounts} selected={statusMode} onSelect={mode => { setStatusMode(mode); setVisibleLimit(PAGE_SIZE); }} />}
         <div className="browser-toolbar">
           <span className="toolbar-label">Status</span>
 

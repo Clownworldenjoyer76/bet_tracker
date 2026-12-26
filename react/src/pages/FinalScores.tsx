@@ -15,6 +15,7 @@
    9. Not present in legacy: URL params, localStorage, auto-refresh, POST, credentials.
 */
 import { useEffect, useMemo, useState } from "react";
+import { ScheduleCalendar } from "../components/ui/ScheduleWidgets";
 import "../lib/shared/config.js";
 import "../styles/final_scores.css";
 import {
@@ -392,6 +393,7 @@ export default function FinalScores() {
           value={date}
           onChange={(event) => setDate(event.target.value)}
         />
+        <ScheduleCalendar value={date} onChange={setDate} label="Choose final scores date" />
       </div>
 
       <div className={"status-bar " + status.cls} id="scores-status">
