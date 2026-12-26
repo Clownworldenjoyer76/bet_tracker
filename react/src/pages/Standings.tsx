@@ -1,3 +1,4 @@
+import { WinPercentStrip } from "../components/ui/DiscoveryWidgets";
 /*
   Standings - native React port of legacy standings.html + assets/js/standings/render.js
   (plus the league menu that assets/js/shared/league_nav.js built around the league pills).
@@ -420,7 +421,7 @@ function StandingsTable({
                   </div>
                 </td>
                 {cols.map((col) => (
-                  <td key={col.label}>{txt(getStat(stats, col.names))}</td>
+                  <td key={col.label}>{col.label === "PCT" ? <WinPercentStrip value={getStat(stats, col.names)} text={txt(getStat(stats, col.names))} /> : txt(getStat(stats, col.names))}</td>
                 ))}
               </tr>
             );

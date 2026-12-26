@@ -1,3 +1,4 @@
+import { TeamLogoDock } from "../components/ui/DiscoveryWidgets";
 /*
   Teams - native React port of legacy teams.html + assets/js/teams/render.js
   (plus the league menu that assets/js/shared/league_nav.js built around the league pills).
@@ -810,6 +811,7 @@ export default function Teams() {
       </div>
 
       <div className="main" id="teams-main">
+        {main.kind === "teams" && teams.length ? <TeamLogoDock label="Browse teams" items={teams.map(team => ({ id: String(team.id), name: team.name, logo: team.logo, abbr: team.abbr }))} onSelect={id => { const team = teams.find(item => String(item.id) === id); if (team) openTeamModal(team); }} /> : null}
         {mainNode}
       </div>
       <div className="empty-state" id="teams-empty" style={{ display: emptyShown ? "" : "none" }}>

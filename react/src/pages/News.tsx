@@ -1,3 +1,4 @@
+import { FeaturedNews } from "../components/ui/DiscoveryWidgets";
 /*
   News - native React port of legacy news.html + assets/js/pages/news-html.js.
 
@@ -447,6 +448,7 @@ export default function News() {
       </div>
 
       <div className="main">
+        {loaded && articles.length ? <FeaturedNews key={filterType + ":" + filterValue + ":" + search} articles={articles} /> : null}
         <div className="news-grid" id="news-grid">
           {loaded
             ? articles.map((article, index) => (

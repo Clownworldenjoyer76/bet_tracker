@@ -1,3 +1,4 @@
+import { TeamLogoDock } from "../components/ui/DiscoveryWidgets";
 /*
   Players - native React port of legacy players.html + assets/js/players/render.js
   (plus the league menu that assets/js/shared/league_nav.js built around the league pills).
@@ -977,6 +978,7 @@ export default function Players() {
       </div>
 
       <div className="main" id="players-main">
+        {!wrapHidden && teams.length ? <TeamLogoDock label="Select a roster" items={teams.map(team => ({ id: String(team.id), name: team.name, logo: team.logo, abbr: team.abbreviation }))} selected={teamId} onSelect={id => { setTeamId(id); loadRoster(id); }} /> : null}
         {main.kind === "empty" ? (
           <div className="empty-state">{main.text}</div>
         ) : main.kind === "placeholder" ? (

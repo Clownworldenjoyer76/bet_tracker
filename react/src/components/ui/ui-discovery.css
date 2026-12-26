@@ -1,0 +1,24 @@
+/* Scoped, theme-aware adaptations of the MotionUIKit interaction patterns. */
+.smhui5-panel,.smhui5-context{border:1px solid var(--border-soft,#46505e);border-radius:12px;padding:14px;margin:12px 0;color:var(--text-main,inherit);background:var(--panel-bg,var(--background,transparent));min-width:0;box-sizing:border-box}
+.smhui5-panel h2,.smhui5-panel h3{color:inherit;margin:0;font-family:inherit;letter-spacing:normal;text-transform:none;line-height:1.35}
+.smhui5-panel h2{font-size:1rem;font-weight:700}.smhui5-panel h3{font-size:.92rem;font-weight:600}
+.smhui5-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.smhui5-controls{display:flex;gap:6px}.smhui5-panel button{font:inherit;color:inherit;background:transparent;border:1px solid var(--border-soft,#46505e);border-radius:7px;padding:6px 12px;cursor:pointer;min-height:36px}
+.smhui5-panel button:hover,.smhui5-panel button[aria-pressed=true]{border-color:var(--accent-blue,#4289cc)}
+.smhui5-panel :focus-visible,.smhui5-context :focus-visible{outline:2px solid var(--accent-blue,#4289cc);outline-offset:3px}
+.smhui5-note,.smhui5-panel small{font-size:.75rem;color:var(--text-muted,inherit);line-height:1.5}.smhui5-note{margin:8px 0 0}
+.smhui5-dock-strip,.smhui5-news-strip{display:flex;align-items:stretch;gap:10px;overflow-x:auto;overscroll-behavior-inline:contain;scroll-snap-type:x proximity;padding:12px 5px;scrollbar-width:thin}
+.smhui5-panel .smhui5-dock-item{flex:0 0 108px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:7px;scroll-snap-align:start;padding:8px 5px;transition:transform .16s ease,border-color .16s ease;min-width:0}
+.smhui5-logo{height:52px;width:52px;position:relative;display:grid;place-items:center;isolation:isolate;border-radius:7px;background:#e5e7eb;color:#172033;font-size:.65rem;font-weight:700;overflow:hidden}
+.smhui5-logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#e5e7eb;z-index:1}.smhui5-logo img[hidden]{display:none}
+.smhui5-team-name{display:block;font-size:.72rem;line-height:1.3;overflow-wrap:anywhere;text-align:center}
+@media(hover:hover) and (pointer:fine){.smhui5-dock-item:hover{transform:translateY(-3px) scale(1.06)}}
+.smhui5-dock-item:focus-visible{transform:translateY(-3px)}
+.smhui5-news-card{display:flex;flex-direction:column;gap:8px;flex:0 0 clamp(220px,36vw,340px);min-width:0;border:1px solid var(--border-soft,#46505e);border-radius:9px;padding:10px;scroll-snap-align:start;overflow-wrap:anywhere}
+.smhui5-news-card img{width:100%;height:120px;object-fit:cover;border-radius:6px}.smhui5-news-card img[hidden]{display:none}.smhui5-news-card a,.smhui5-method a{color:var(--accent-blue,#4289cc)}
+.smhui5-pct{display:inline-flex;flex-direction:column;gap:4px;min-width:48px;align-items:stretch}.smhui5-pct-track{height:4px;display:block;border-radius:4px;background:color-mix(in srgb,currentColor 14%,transparent);overflow:hidden}.smhui5-pct-track>span{height:100%;width:100%;display:block;border-radius:4px;background:var(--accent-blue,#4289cc);transform-origin:left center}
+.smhui5-method-body{display:grid;grid-template-columns:minmax(95px,180px) minmax(0,1fr);align-items:center;gap:12px}.smhui5-stack{width:100%;height:auto;color:var(--accent-blue,#4289cc)}.smhui5-layer{transition:transform .35s ease}.smhui5-method-body ol{padding-left:1.5rem;margin:0}.smhui5-method-body li{padding:5px 0}.smhui5-method-body li span{display:block;color:var(--text-muted,inherit);font-size:.78rem}.smhui5-method-body [hidden]{display:none}
+.smhui5-ripple-host{position:relative;isolation:isolate;height:clamp(96px,19vw,160px);overflow:hidden;border-radius:12px;border:1px solid var(--border-soft,#46505e);margin:0 0 18px;background:#0b1423}.smhui5-ripple-root{position:absolute;inset:0;pointer-events:none;overflow:hidden}.smhui5-ripple-glow,.smhui5-ripple-canvas{position:absolute;inset:0}.smhui5-ripple-canvas{display:block;width:100%;height:100%}
+.smhui5-context{margin:16px auto;max-width:900px;width:calc(100% - 32px);font-size:.8rem;padding:10px 14px}.smhui5-context summary{cursor:pointer;font-weight:600}.smhui5-context p{margin:8px 0 0;line-height:1.5}
+@media(max-width:480px){.smhui5-method-body{grid-template-columns:1fr}.smhui5-stack{max-width:155px;margin:auto}.smhui5-news-card{flex-basis:85%}}
+@media(prefers-reduced-motion:reduce){.smhui5-dock-item,.smhui5-layer{transition:none!important}.smhui5-dock-item:hover,.smhui5-dock-item:focus-visible{transform:none}}

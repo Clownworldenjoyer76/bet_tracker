@@ -2,6 +2,7 @@ import { useEffect, type MouseEvent, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import Footer from "./Footer";
 import SiteCommandPalette from "./ui/SiteCommandPalette";
+import { PageContextPanel } from "./ui/DiscoveryWidgets";
 
 declare global {
   interface Window {
@@ -146,6 +147,7 @@ export default function SiteShell({ children }: SiteShellProps) {
 
       <div className="smh-react-page" role="main">
         {children}
+        <PageContextPanel pathname={location.pathname} />
       </div>
 
       <Footer />
